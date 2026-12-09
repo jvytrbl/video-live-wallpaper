@@ -1,10 +1,47 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- LivePaper icon: "LP" monogram on a frosted glass card. Drawn at the
+     concept's proportions and scaled into the adaptive-icon safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#6C5CE7"
-        android:pathData="M34,30 L80,54 L34,78 Z" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.68"
+        android:scaleY="0.68">
+        <!-- glass card -->
+        <path
+            android:pathData="M42,26h24a16,16 0,0 1,16 16v24a16,16 0,0 1,-16 16h-24a16,16 0,0 1,-16 -16v-24a16,16 0,0 1,16 -16z"
+            android:strokeWidth="2.2"
+            android:strokeColor="#D9FFFFFF">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="54"
+                    android:startY="26"
+                    android:endX="54"
+                    android:endY="82">
+                    <item android:offset="0" android:color="#8CFFFFFF" />
+                    <item android:offset="1" android:color="#2EFFFFFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- L -->
+        <path
+            android:pathData="M40,40V68H52"
+            android:strokeWidth="6"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <!-- P -->
+        <path
+            android:pathData="M58,68V40H64A7,7 0,0 1,64 54H58"
+            android:strokeWidth="6"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
 </vector>
