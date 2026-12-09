@@ -192,4 +192,13 @@
     <string name="editor_hint_fit">Whole video shown · Hold to compare</string>
     <string name="editor_hint_fit_same_shape">This video already matches your screen shape · no space for a background</string>
     <string name="framing_same_shape_toast">This video already has your screen\'s shape, so it fills the screen and the background can\'t show. Fit modes make a difference for landscape or square videos.</string>
+    <!-- Perfect loop -->
+    <string name="perfect_loop">✦ Perfect loop</string>
+    <string name="finding_loops">Finding… %1$d%%</string>
+    <string name="perfect_loop_title">Perfect loops</string>
+    <string name="loop_option">%1$.1f s · %2$s  (%3$s – %4$s)</string>
+    <string name="loop_best">★ %1$s</string>
+    <string name="loop_note">Tap one to preview it looping; the trim is set to the exact frames. Saving keeps the one selected.</string>
+    <string name="loop_note_partial">Searched the first %1$d s of the clip. Tap one to preview it looping; saving keeps the one selected.</string>
+    <string name="no_loops_found">Couldn\'t find a loop of at least 1.5 s in this clip.</string>
 </resources>

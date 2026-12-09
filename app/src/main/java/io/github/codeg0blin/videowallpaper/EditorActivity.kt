@@ -286,6 +286,106 @@ class EditorActivity : AppCompatActivity() {
             }
         }
         updateTrimLabel()
+        binding.perfectLoopButton.visibility = if (durationMs >= 1_600L) View.VISIBLE else View.GONE
+        binding.perfectLoopButton.setOnClickListener { findPerfectLoops() }
+    }
+
+    // --- Perfect loop -----------------------------------------------------
+
+    private var loopSearch: Thread? = null
+
+    /** Analyse the clip in the background and offer the 3 best seamless loops. */
+    private fun findPerfectLoops() {
+        if (loopSearch != null || transformer != null) return
+        val button = binding.perfectLoopButton
+        button.isEnabled = false
+        button.text = getString(R.string.finding_loops, 0)
+        val t = Thread {
+            val samples = try {
+                LoopFinder.sample(this, sourceUri, durationMs) { pct ->
+                    handler.post { if (!isDestroyed) button.text = getString(R.string.finding_loops, pct) }
+                }
+            } catch (e: Exception) {
+                DiagLog.log("loop finder failed: ${e.message}")
+                null
+            }
+            val minSamples = if (samples == null) 0 else
+                kotlin.math.ceil(MIN_LOOP_MS / samples.msPerSample).toInt().coerceAtLeast(2)
+            val loops = if (samples == null) emptyList() else LoopFinder.find(
+                samples.sigs, minSamples, 3,
+                separation = kotlin.math.ceil(400 / samples.msPerSample).toInt().coerceAtLeast(2),
+            )
+            handler.post {
+                loopSearch = null
+                if (isDestroyed) return@post
+                button.isEnabled = true
+                button.setText(R.string.perfect_loop)
+                if (samples == null || loops.isEmpty()) {
+                    Toast.makeText(this, R.string.no_loops_found, Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                DiagLog.log("loop finder: ${samples.sigs.size} samples, best ratio ${"%.2f".format(loops.first().ratio)}")
+                showLoopSheet(loops, samples)
+            }
+        }
+        loopSearch = t
+        t.start()
+    }
+
+    private fun showLoopSheet(loops: List<LoopFinder.Loop>, samples: LoopFinder.Samples) {
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this, R.style.GlassSheetDialog)
+        val v = layoutInflater.inflate(R.layout.sheet_options, null)
+        v.findViewById<android.widget.TextView>(R.id.sheetTitle).setText(R.string.perfect_loop_title)
+        val list = v.findViewById<android.view.ViewGroup>(R.id.optionList)
+        val rows = ArrayList<android.widget.TextView>()
+        loops.forEachIndexed { i, loop ->
+            val startMs = (loop.start * samples.msPerSample).roundToInt().toLong()
+            val endMs = (loop.end * samples.msPerSample).roundToInt().toLong().coerceAtMost(durationMs)
+            val row = layoutInflater.inflate(R.layout.sheet_row, list, false) as android.widget.TextView
+            val label = getString(R.string.loop_option, (endMs - startMs) / 1000f,
+                LoopFinder.quality(loop.ratio).label, formatTime(startMs), formatTime(endMs))
+            row.text = if (i == 0) getString(R.string.loop_best, label) else label
+            row.setOnClickListener {
+                applyLoop(startMs, endMs)
+                rows.forEach { it.setBackgroundResource(R.drawable.bg_glass_toggle) }
+                row.setBackgroundResource(R.drawable.bg_accent_glass)
+            }
+            rows += row
+            list.addView(row)
+        }
+        val note = layoutInflater.inflate(R.layout.sheet_row, list, false) as android.widget.TextView
+        note.text = if (samples.analysedMs < durationMs) getString(R.string.loop_note_partial, samples.analysedMs / 1000)
+        else getString(R.string.loop_note)
+        note.background = null
+        note.isClickable = false
+        note.textSize = 12f
+        note.setTextColor(0xB8FFFFFF.toInt())
+        list.addView(note)
+        dialog.setContentView(v)
+        dialog.window?.setDimAmount(0.1f) // keep the preview visible while comparing
+        dialog.show()
+        // Show the best one right away.
+        rows.firstOrNull()?.performClick()
+    }
+
+    /** Sets the trim to an exact (frame-accurate) range and loops the preview there. */
+    private fun applyLoop(startMs: Long, endMs: Long) {
+        trimStartMs = startMs
+        trimEndMs = endMs
+        val slider = binding.trimSlider
+        if (slider.isEnabled) {
+            // The slider moves in 0.1 s steps; the exact values stay in trimStartMs/EndMs.
+            val a = (Math.round(startMs / 100.0) / 10f).coerceIn(slider.valueFrom, slider.valueTo)
+            val b = (Math.round(endMs / 100.0) / 10f).coerceIn(slider.valueFrom, slider.valueTo)
+            slider.values = listOf(a, kotlin.math.max(b, a + 0.2f).coerceAtMost(slider.valueTo))
+        }
+        updateTrimLabel()
+        try {
+            if (playerPrepared) {
+                player?.seekTo(trimStartMs, MediaPlayer.SEEK_CLOSEST)
+                player?.start()
+            }
+        } catch (_: IllegalStateException) {}
     }
 
     private fun updateTrimLabel() {
@@ -925,6 +1025,7 @@ class EditorActivity : AppCompatActivity() {
         binding.saveButton.setText(if (exporting && useWhenDone) R.string.saving else R.string.save_and_use)
         binding.galleryButton.setText(if (exporting && !useWhenDone) R.string.saving else R.string.add_to_gallery)
         binding.optimizeSwitch.isEnabled = !exporting
+        binding.perfectLoopButton.isEnabled = !exporting
         binding.framingGroup.isEnabled = !exporting
         for (i in 0 until binding.framingGroup.childCount) binding.framingGroup.getChildAt(i).isEnabled = !exporting
         binding.trimSlider.isEnabled = !exporting && durationMs >= 300
@@ -966,6 +1067,7 @@ class EditorActivity : AppCompatActivity() {
         const val EXTRA_RESULT_APPLY = "result_apply"
         private const val TAG = "EditorActivity"
         private const val MAX_ZOOM = 5f
+        private const val MIN_LOOP_MS = 1_500.0
         private const val MAX_WIDTH = 1080
         private const val TARGET_FPS = 30f
     }
