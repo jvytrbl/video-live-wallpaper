@@ -69,6 +69,10 @@
                 android:id="@+id/heroCard"
                 android:layout_width="match_parent"
                 android:layout_height="360dp"
+                android:clickable="true"
+                android:contentDescription="@string/open_full_preview"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
                 android:layout_marginTop="12dp"
                 app:cardBackgroundColor="#1F2228"
                 app:cardCornerRadius="24dp"
@@ -159,6 +163,17 @@
                         android:textColor="@color/text_primary"
                         android:textSize="12sp" />
                 </LinearLayout>
+
+                <ImageView
+                    android:id="@+id/expandHint"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:layout_gravity="top|end"
+                    android:layout_margin="12dp"
+                    android:background="@drawable/bg_glass_round"
+                    android:importantForAccessibility="no"
+                    android:padding="7dp"
+                    android:src="@drawable/ic_expand" />
 
                 <TextView
                     android:id="@+id/editedPill"

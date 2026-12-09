@@ -179,4 +179,10 @@
     <string name="crash_message">Sorry about that. A crash report was saved on your phone. Share it so the problem can be fixed? It only contains technical details — no videos or personal info.</string>
     <string name="crash_share">Share report</string>
     <string name="crash_dismiss">Dismiss</string>
+    <!-- Full-screen preview -->
+    <string name="open_full_preview">Open full-screen preview</string>
+    <string name="close">Close</string>
+    <string name="preview_lock">Lock</string>
+    <string name="preview_home">Home</string>
+    <string name="preview_position">%1$d of %2$d · swipe to browse</string>
 </resources>

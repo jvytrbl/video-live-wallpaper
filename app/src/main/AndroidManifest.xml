@@ -39,6 +39,11 @@
             android:exported="false"
             android:screenOrientation="portrait" />
 
+        <activity
+            android:name="io.github.codeg0blin.videowallpaper.PreviewActivity"
+            android:exported="false"
+            android:theme="@style/Theme.VideoWallpaper" />
+
         <!-- Quick Settings tile: "Next wallpaper". -->
         <service
             android:name="io.github.codeg0blin.videowallpaper.NextWallpaperTileService"

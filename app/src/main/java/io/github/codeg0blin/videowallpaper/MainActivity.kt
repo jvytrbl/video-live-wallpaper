@@ -104,6 +104,18 @@ class MainActivity : AppCompatActivity() {
 
     private var combiner: Combiner? = null
 
+    private val previewLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data ?: return@registerForActivityResult
+            val id = data.getStringExtra(PreviewActivity.EXTRA_ITEM_ID) ?: return@registerForActivityResult
+            // Follow what was being viewed in full screen.
+            selectedId = id
+            refresh()
+            if (data.getBooleanExtra(PreviewActivity.EXTRA_APPLY, false)) {
+                items.firstOrNull { it.id == id }?.let { showApplySheet(it) }
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -133,6 +145,7 @@ class MainActivity : AppCompatActivity() {
         binding.autoRow.setOnClickListener { showAutoSheet() }
         binding.titleText.setOnLongClickListener { shareDiagnosticLog(); true }
         binding.countText.setOnClickListener { showSortSheet() }
+        binding.heroCard.setOnClickListener { openFullPreview() }
         Combiner.cleanUp(this)
         CrashReports.pending(this)?.let { showCrashPrompt(it) }
     }
@@ -529,6 +542,17 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun openFullPreview() {
+        val intent = Intent(this, PreviewActivity::class.java)
+        val sel = items.firstOrNull { it.id == selectedId }
+        when {
+            sel != null -> intent.putExtra(PreviewActivity.EXTRA_ITEM_ID, sel.id)
+            selectedUri() != null -> intent.data = Uri.parse(selectedUri())
+            else -> return
+        }
+        previewLauncher.launch(intent)
     }
 
     /** Tapping a tile only previews it; nothing changes until Apply. */
