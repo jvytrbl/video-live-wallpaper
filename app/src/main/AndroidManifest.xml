@@ -47,6 +47,20 @@
             </intent-filter>
         </service>
 
+        <!-- Second picker entry so the lock screen gets its own instance and video. -->
+        <service
+            android:name="io.github.codeg0blin.videowallpaper.LockScreenWallpaperService"
+            android:exported="true"
+            android:label="@string/lock_wallpaper_label"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/video_wallpaper_lock" />
+        </service>
+
         <!-- The live wallpaper service. BIND_WALLPAPER permission is required by the system. -->
         <service
             android:name="io.github.codeg0blin.videowallpaper.VideoWallpaperService"

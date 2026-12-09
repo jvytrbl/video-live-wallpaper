@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -28,13 +29,60 @@ import java.io.IOException
  * (home screen, lock screen, or both — depending on OEM/launcher behavior),
  * so each Engine owns its own MediaPlayer to avoid cross-talk between them.
  */
-class VideoWallpaperService : WallpaperService() {
+open class VideoWallpaperService : WallpaperService() {
+
+    /**
+     * True for [LockScreenWallpaperService]: a second entry in the wallpaper
+     * picker so home and lock always get separate wallpaper instances. On
+     * Android 14+ each instance also asks the system which screen it is on.
+     */
+    protected open val isLockComponent: Boolean get() = false
 
     override fun onCreateEngine(): Engine = VideoEngine()
 
     inner class VideoEngine : Engine(), SharedPreferences.OnSharedPreferenceChangeListener {
 
         private var mediaPlayer: MediaPlayer? = null
+
+        // Which preference this instance plays: the home video or the lock video.
+        private var targetKey = PREF_VIDEO_URI
+        private var loadedUri: String? = null
+
+        private fun resolveTargetKey(): String {
+            if (Build.VERSION.SDK_INT >= 34 && !isPreview) {
+                val f = wallpaperFlags
+                if (f == WallpaperManager.FLAG_LOCK) return PREF_VIDEO_URI_LOCK
+                if (f and WallpaperManager.FLAG_SYSTEM != 0) return PREF_VIDEO_URI
+            }
+            return if (isLockComponent) PREF_VIDEO_URI_LOCK else PREF_VIDEO_URI
+        }
+
+        /** The video for this screen; the lock screen falls back to the home video. */
+        private fun effectiveUri(): String? {
+            val p = prefs ?: return null
+            return if (targetKey == PREF_VIDEO_URI_LOCK) {
+                p.getString(PREF_VIDEO_URI_LOCK, null) ?: p.getString(PREF_VIDEO_URI, null)
+            } else {
+                p.getString(PREF_VIDEO_URI, null)
+            }
+        }
+
+        /** Forgets this screen's video (file gone or unreadable). */
+        private fun clearSelection() {
+            val p = prefs ?: return
+            val key = if (targetKey == PREF_VIDEO_URI_LOCK && p.contains(PREF_VIDEO_URI_LOCK)) PREF_VIDEO_URI_LOCK else PREF_VIDEO_URI
+            p.edit().remove(key).apply()
+        }
+
+        override fun onWallpaperFlagsChanged(which: Int) {
+            super.onWallpaperFlagsChanged(which)
+            val k = resolveTargetKey()
+            if (k != targetKey) {
+                DiagLog.log("now showing on ${if (k == PREF_VIDEO_URI_LOCK) "lock" else "home"} screen")
+                targetKey = k
+                currentHolder?.let { preparePlayer(it) }
+            }
+        }
         private var prefs: SharedPreferences? = null
         // @Volatile because the GIF path reads it on the render thread.
         @Volatile
@@ -165,7 +213,7 @@ class VideoWallpaperService : WallpaperService() {
 
         private fun onTap(x: Int, y: Int) {
             val mode = prefs?.getString(PREF_DOUBLE_TAP, TAP_OFF) ?: TAP_OFF
-            if (mode == TAP_OFF) return
+            if (mode == TAP_OFF || targetKey != PREF_VIDEO_URI) return
             val now = SystemClock.uptimeMillis()
             val slop = (100 * resources.displayMetrics.density).toInt()
             if (now - lastTapAt < 400 && Math.abs(x - lastTapX) < slop && Math.abs(y - lastTapY) < slop) {
@@ -213,7 +261,8 @@ class VideoWallpaperService : WallpaperService() {
          * onSharedPreferenceChanged. Returns true if it switched.
          */
         private fun maybeRotate(): Boolean {
-            if (isPreview) return false
+            // Auto-change rotates the home screen only; the lock video stays put.
+            if (isPreview || targetKey != PREF_VIDEO_URI) return false
             val p = prefs ?: return false
             val hours = p.getInt(PREF_ROTATE_HOURS, 0)
             if (hours <= 0) return false
@@ -439,7 +488,8 @@ class VideoWallpaperService : WallpaperService() {
             prefs = PreferenceManager.getDefaultSharedPreferences(this@VideoWallpaperService)
             prefs?.registerOnSharedPreferenceChangeListener(this)
             DiagLog.init(this@VideoWallpaperService)
-            DiagLog.log("engine created (preview=$isPreview)")
+            targetKey = resolveTargetKey()
+            DiagLog.log("engine created (preview=$isPreview, screen=${if (targetKey == PREF_VIDEO_URI_LOCK) "lock" else "home"})")
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_SCREEN_OFF)
@@ -453,6 +503,7 @@ class VideoWallpaperService : WallpaperService() {
             super.onSurfaceCreated(holder)
             currentHolder = holder
             consecutiveErrorRetries = 0
+            targetKey = resolveTargetKey()
             DiagLog.log("surface created (preview=$isPreview)")
             initPipeline(holder)
         }
@@ -655,10 +706,13 @@ class VideoWallpaperService : WallpaperService() {
                 PREF_ROTATE_HOURS -> {
                     if (visible) scheduleRotationCheck()
                 }
-                PREF_VIDEO_URI -> {
-                    knownVideoWidth = 0
-                    knownVideoHeight = 0
-                    preparePlayer(holder)
+                PREF_VIDEO_URI, PREF_VIDEO_URI_LOCK -> {
+                    // Only react if *this* screen's video actually changed.
+                    if (effectiveUri() != loadedUri) {
+                        knownVideoWidth = 0
+                        knownVideoHeight = 0
+                        preparePlayer(holder)
+                    }
                 }
             }
         }
@@ -669,7 +723,8 @@ class VideoWallpaperService : WallpaperService() {
             needsReprepare = false
             releasePlayer()
 
-            val uriString = prefs?.getString(PREF_VIDEO_URI, null)
+            val uriString = effectiveUri()
+            loadedUri = uriString
             if (uriString.isNullOrBlank()) return
             val uri = try {
                 Uri.parse(uriString)
@@ -698,7 +753,7 @@ class VideoWallpaperService : WallpaperService() {
             if (!stillGranted) {
                 Log.w(TAG, "Lost read permission for stored video URI — clearing selection")
                 DiagLog.log("lost permission to the video — selection cleared")
-                prefs?.edit()?.remove(PREF_VIDEO_URI)?.apply()
+                clearSelection()
                 return
             }
 
@@ -845,7 +900,7 @@ class VideoWallpaperService : WallpaperService() {
                 } catch (e: GifFormatException) {
                     // The file itself is unusable — same treatment as a bad video source.
                     Log.e(TAG, "Selected GIF could not be decoded — clearing selection", e)
-                    prefs?.edit()?.remove(PREF_VIDEO_URI)?.apply()
+                    clearSelection()
                     return@post
                 } catch (e: IOException) {
                     Log.e(TAG, "Could not read selected GIF — keeping selection", e)
@@ -1015,7 +1070,10 @@ class VideoWallpaperService : WallpaperService() {
         private const val RETRY_MAX_DELAY_MS = 8_000L
         private const val WATCHDOG_INTERVAL_MS = 1_500L
         private const val STALL_TIMEOUT_MS = 4_000L
+        /** The home-screen video (also the lock video unless one is set). */
         const val PREF_VIDEO_URI = "selected_video_uri"
+        /** The lock-screen video; unset = same as home. */
+        const val PREF_VIDEO_URI_LOCK = "lock_video_uri"
         const val PREF_PLAYBACK_SPEED = "playback_speed"
         const val PREF_SCALING_MODE = "scaling_mode"
         /** Auto-change interval in hours; 0 = off (manual only). */

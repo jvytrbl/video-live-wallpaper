@@ -45,6 +45,9 @@ object Backup {
             put("format", FORMAT)
             put("createdAt", System.currentTimeMillis())
             put("activeId", Library.active(context)?.id ?: JSONObject.NULL)
+            if (prefs.contains(VideoWallpaperService.PREF_VIDEO_URI_LOCK)) {
+                put("activeLockId", Library.activeLock(context)?.id ?: JSONObject.NULL)
+            }
             put("items", JSONArray().apply {
                 items.forEach {
                     put(JSONObject().apply {
@@ -167,6 +170,10 @@ object Backup {
             if (Library.active(context) == null && prefs.getString(VideoWallpaperService.PREF_VIDEO_URI, null) == null) {
                 val activeId = man.optString("activeId")
                 Library.list(context).firstOrNull { it.id == activeId }?.let { Library.setActive(context, it) }
+            }
+            if (!prefs.contains(VideoWallpaperService.PREF_VIDEO_URI_LOCK) && man.has("activeLockId")) {
+                val lockId = man.optString("activeLockId")
+                Library.list(context).firstOrNull { it.id == lockId }?.let { Library.setLock(context, it) }
             }
             dir.mkdirs()
             return Result(added, skipped)

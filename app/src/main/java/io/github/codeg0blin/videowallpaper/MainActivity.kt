@@ -71,6 +71,9 @@ class MainActivity : AppCompatActivity() {
     private val adapter = GridAdapter()
     private var items: List<LibraryItem> = emptyList()
 
+    /** The gallery item being previewed. Tapping a tile only selects; Apply applies. */
+    private var selectedId: String? = null
+
     private val speedWrite = Runnable {
         prefs.edit().putFloat(VideoWallpaperService.PREF_PLAYBACK_SPEED, currentSpeed).apply()
     }
@@ -167,29 +170,68 @@ class MainActivity : AppCompatActivity() {
         false
     }
 
-    private fun isLive(): Boolean = try {
+    private fun isLive(): Boolean = homeLive()
+
+    /** LivePaper is running on the home screen. */
+    private fun homeLive(): Boolean = try {
         WallpaperManager.getInstance(this).wallpaperInfo?.packageName == packageName
     } catch (e: Exception) {
         false
     }
 
+    /** LivePaper runs on the lock screen as its own instance (Android 14+), so it can show a different video. */
+    private fun lockSeparate(): Boolean = Build.VERSION.SDK_INT >= 34 && try {
+        WallpaperManager.getInstance(this).getWallpaperInfo(WallpaperManager.FLAG_LOCK)?.packageName == packageName
+    } catch (e: Exception) {
+        false
+    }
+
+    /** What the lock screen is actually playing (its own video only if it has its own instance). */
+    private fun lockShownUri(): String? {
+        val home = prefs.getString(VideoWallpaperService.PREF_VIDEO_URI, null)
+        return if (lockSeparate()) prefs.getString(VideoWallpaperService.PREF_VIDEO_URI_LOCK, null) ?: home else home
+    }
+
+    private fun lockLive(): Boolean = lockSeparate() || (homeLive() && lockSharesHome())
+
+    /** On Android 14+ the lock screen may have its own (non-LivePaper) wallpaper; before that it follows home. */
+    private fun lockSharesHome(): Boolean = Build.VERSION.SDK_INT < 34 || try {
+        WallpaperManager.getInstance(this).getWallpaperInfo(WallpaperManager.FLAG_LOCK) == null &&
+            WallpaperManager.getInstance(this).getWallpaperId(WallpaperManager.FLAG_LOCK) < 0
+    } catch (e: Exception) {
+        true
+    }
+
+    private fun onHome(uri: String?) = uri != null && uri == selectedUri() && homeLive()
+    private fun onLock(uri: String?) = uri != null && uri == lockShownUri() && lockLive()
+
     /** Re-reads everything (gallery, selection, live state) and updates the screen. */
     private fun refresh() {
         items = Library.list(this)
-        val selected = selectedUri()
-        val current = items.firstOrNull { it.uri(this).toString() == selected }
+        val homeUri = selectedUri()
+        val homeItem = items.firstOrNull { it.uri(this).toString() == homeUri }
+        val sel = items.firstOrNull { it.id == selectedId } ?: homeItem
+        selectedId = sel?.id
+        // Preview the selected item (or a legacy pick that isn't in the gallery).
+        val showUri = sel?.uri(this)?.toString() ?: homeUri
 
-        if (selected != shownUri) {
-            shownUri = selected
-            if (selected == null) showNoSelection() else showPreview(Uri.parse(selected))
+        if (showUri != shownUri) {
+            shownUri = showUri
+            if (showUri == null) showNoSelection() else showPreview(Uri.parse(showUri))
         }
-        updateBackground(current)
+        updateBackground(sel)
 
-        val live = isLive()
-        binding.liveDot.setBackgroundResource(if (live) R.drawable.dot_live else R.drawable.dot_off)
-        binding.liveText.setText(if (live) R.string.live_on else R.string.live_off)
-        binding.livePill.visibility = if (selected != null) View.VISIBLE else View.GONE
-        if (live) {
+        val home = onHome(showUri)
+        val lock = onLock(showUri)
+        binding.liveDot.setBackgroundResource(if (home || lock) R.drawable.dot_live else R.drawable.dot_off)
+        binding.liveText.setText(when {
+            home && lock -> R.string.live_both
+            home -> R.string.live_home
+            lock -> R.string.live_lock
+            else -> R.string.live_not_applied
+        })
+        binding.livePill.visibility = if (showUri != null) View.VISIBLE else View.GONE
+        if (home && lock) {
             binding.applyButton.setText(R.string.action_applied)
             binding.applyButton.setBackgroundResource(R.drawable.bg_glass)
             binding.applyButton.setTextColor(0xFF7DFFB8.toInt())
@@ -199,9 +241,9 @@ class MainActivity : AppCompatActivity() {
             binding.applyButton.setTextColor(0xFFFFFFFF.toInt())
         }
 
-        if (current != null) {
+        if (sel != null) {
             binding.editedPill.visibility = View.VISIBLE
-            binding.editedPill.text = current.displayName()
+            binding.editedPill.text = sel.displayName()
         } else {
             binding.editedPill.visibility = View.GONE
         }
@@ -320,14 +362,12 @@ class MainActivity : AppCompatActivity() {
     // --- Actions ---------------------------------------------------------
 
     private fun editCurrent() {
-        val selected = selectedUri()
-        if (selected == null) {
-            Toast.makeText(this, R.string.add_first, Toast.LENGTH_SHORT).show()
-            pickLauncher.launch(arrayOf("video/*", "image/gif"))
-            return
-        }
-        val item = items.firstOrNull { it.uri(this).toString() == selected }
-        if (item != null) editItem(item) else openEditor(Uri.parse(selected), fromItem = false)
+        val sel = items.firstOrNull { it.id == selectedId }
+        if (sel != null) { editItem(sel); return }
+        val legacy = selectedUri()
+        if (legacy != null) { openEditor(Uri.parse(legacy), fromItem = false); return }
+        Toast.makeText(this, R.string.add_first, Toast.LENGTH_SHORT).show()
+        pickLauncher.launch(arrayOf("video/*", "image/gif"))
     }
 
     private fun editItem(item: LibraryItem) {
@@ -348,19 +388,83 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyWallpaper() {
+        val sel = items.firstOrNull { it.id == selectedId }
+        if (sel != null) { showApplySheet(sel); return }
+        // Legacy pick (not in the gallery): can only be the home/lock-shared wallpaper.
         if (selectedUri() == null) {
             Toast.makeText(this, R.string.select_video_first, Toast.LENGTH_SHORT).show()
             return
         }
-        if (isLive()) {
-            Toast.makeText(this, R.string.already_applied, Toast.LENGTH_SHORT).show()
-            return
-        }
+        if (homeLive()) Toast.makeText(this, R.string.already_applied, Toast.LENGTH_SHORT).show()
+        else launchPicker(VideoWallpaperService::class.java, R.string.picker_hint_home)
+    }
+
+    /** Opens Android's live-wallpaper preview for one of our two picker entries. */
+    private fun launchPicker(cls: Class<*>, hint: Int) {
+        Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
         val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
-            .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(this, VideoWallpaperService::class.java))
+            .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(this, cls))
         if (intent.resolveActivity(packageManager) != null) startActivity(intent)
         else Toast.makeText(this, R.string.error_live_wallpaper_unavailable, Toast.LENGTH_LONG).show()
     }
+
+    /** Apply the selected wallpaper to the home screen, the lock screen, or both. */
+    private fun showApplySheet(item: LibraryItem) = sheet(R.layout.sheet_options) { v, d ->
+        v.findViewById<TextView>(R.id.sheetTitle).text = getString(R.string.apply_title, item.displayName())
+        val list = v.findViewById<ViewGroup>(R.id.optionList)
+        val uri = item.uri(this).toString()
+        val onH = onHome(uri)
+        val onL = onLock(uri)
+        val rows = listOf(
+            Triple(R.string.apply_home, onH, "home"),
+            Triple(R.string.apply_lock, onL, "lock"),
+            Triple(R.string.apply_both, onH && onL, "both"),
+        )
+        for ((label, done, target) in rows) {
+            val row = layoutInflater.inflate(R.layout.sheet_row, list, false) as TextView
+            row.text = if (done) getString(label) + "  ✓" else getString(label)
+            if (target == "both") row.setBackgroundResource(R.drawable.bg_accent_glass)
+            row.setOnClickListener { d.dismiss(); applyTo(item, target) }
+            list.addView(row)
+        }
+        val note = layoutInflater.inflate(R.layout.sheet_row, list, false) as TextView
+        note.setText(R.string.apply_note)
+        note.background = null
+        note.isClickable = false
+        note.textSize = 12f
+        note.setTextColor(0xB8FFFFFF.toInt())
+        list.addView(note)
+    }
+
+    private fun applyTo(item: LibraryItem, target: String) {
+        when (target) {
+            "home" -> {
+                Library.setActive(this, item)
+                if (homeLive()) toastApplied(R.string.applied_home)
+                else launchPicker(VideoWallpaperService::class.java, R.string.picker_hint_home)
+            }
+            "lock" -> {
+                if (Build.VERSION.SDK_INT < 34) {
+                    Toast.makeText(this, R.string.lock_needs_14, Toast.LENGTH_LONG).show()
+                    return
+                }
+                Library.setLock(this, item)
+                if (lockSeparate()) toastApplied(R.string.applied_lock)
+                else launchPicker(LockScreenWallpaperService::class.java, R.string.picker_hint_lock)
+            }
+            else -> {
+                Library.setActive(this, item)
+                Library.setLock(this, item)
+                when {
+                    !homeLive() -> launchPicker(VideoWallpaperService::class.java, R.string.picker_hint_both)
+                    else -> toastApplied(R.string.applied_both)
+                }
+            }
+        }
+        refresh()
+    }
+
+    private fun toastApplied(msg: Int) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     private fun onPicked(uri: Uri) {
         if (GifFiles.looksLikeGif(contentResolver, uri)) askGifDestination(uri) else openEditor(uri, fromItem = false)
@@ -410,11 +514,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun useItem(item: LibraryItem) {
-        if (Library.isActive(this, item)) return
-        Library.setActive(this, item)
-        Toast.makeText(this, R.string.wallpaper_changed, Toast.LENGTH_SHORT).show()
+    /** Tapping a tile only previews it; nothing changes until Apply. */
+    private fun selectItem(item: LibraryItem) {
+        if (selectedId == item.id) return
+        selectedId = item.id
         refresh()
+        binding.scroll.smoothScrollTo(0, 0)
     }
 
     private fun confirmDelete(item: LibraryItem) {
@@ -556,7 +661,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showItemSheet(item: LibraryItem) = sheet(R.layout.sheet_item) { v, d ->
-        val active = Library.isActive(this, item)
+        val uri = item.uri(this).toString()
         loadThumb(item) { v.findViewById<ImageView>(R.id.itemThumb).setImageBitmap(it) }
         v.findViewById<TextView>(R.id.itemTitle).text = item.displayName()
         val kind = when {
@@ -565,12 +670,18 @@ class MainActivity : AppCompatActivity() {
             item.isGif -> getString(R.string.item_title_gif)
             else -> getString(R.string.item_title_plain)
         }
-        val status = getString(if (active) R.string.item_current else R.string.item_not_current)
+        val h = onHome(uri)
+        val l = onLock(uri)
+        val status = getString(when {
+            h && l -> R.string.live_both
+            h -> R.string.live_home
+            l -> R.string.live_lock
+            else -> R.string.item_not_applied
+        })
         v.findViewById<TextView>(R.id.itemSub).text = "$kind\n$status"
         v.findViewById<View>(R.id.itemRename).setOnClickListener { d.dismiss(); showRenameDialog(item) }
         v.findViewById<View>(R.id.itemUse).apply {
-            visibility = if (active) View.GONE else View.VISIBLE
-            setOnClickListener { d.dismiss(); useItem(item) }
+            setOnClickListener { d.dismiss(); showApplySheet(item) }
         }
         v.findViewById<View>(R.id.itemEdit).apply {
             visibility = if (item.isGif) View.GONE else View.VISIBLE
@@ -749,20 +860,24 @@ class MainActivity : AppCompatActivity() {
             }
             val b = (holder as ItemHolder).b
             val item = items[position - 1]
-            val active = Library.isActive(this@MainActivity, item)
-            b.activeBorder.visibility = if (active) View.VISIBLE else View.GONE
+            val uri = item.uri(this@MainActivity).toString()
+            val onH = onHome(uri) || (uri == selectedUri() && !homeLive())
+            val onL = onLock(uri)
+            b.activeBorder.visibility = if (item.id == selectedId) View.VISIBLE else View.GONE
             b.editedBadge.visibility = if (item.edited) View.VISIBLE else View.GONE
             b.nameText.text = item.displayName()
             b.root.contentDescription = item.displayName()
             when {
-                active -> { b.badge.visibility = View.VISIBLE; b.badge.setText(R.string.badge_current) }
+                onH && onL -> { b.badge.visibility = View.VISIBLE; b.badge.setText(R.string.badge_home_lock) }
+                onH -> { b.badge.visibility = View.VISIBLE; b.badge.setText(R.string.badge_home) }
+                onL -> { b.badge.visibility = View.VISIBLE; b.badge.setText(R.string.badge_lock) }
                 item.isGif -> { b.badge.visibility = View.VISIBLE; b.badge.setText(R.string.badge_gif) }
                 else -> b.badge.visibility = View.GONE
             }
             b.thumb.tag = item.id
             b.thumb.setImageDrawable(null)
             loadThumb(item) { if (b.thumb.tag == item.id) b.thumb.setImageBitmap(it) }
-            b.thumb.setOnClickListener { useItem(item) }
+            b.thumb.setOnClickListener { selectItem(item) }
             b.thumb.setOnLongClickListener { showItemSheet(item); true }
             b.moreButton.setOnClickListener { showItemSheet(item) }
         }

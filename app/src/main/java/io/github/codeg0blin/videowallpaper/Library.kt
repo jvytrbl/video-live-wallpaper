@@ -109,6 +109,11 @@ object Library {
             writeIndex(context, readIndex(context).filter { it.id != item.id })
         }
         val prefs = prefs(context)
+        val uri = item.uri(context).toString()
+        if (prefs.getString(VideoWallpaperService.PREF_VIDEO_URI_LOCK, null) == uri) {
+            // Lock screen falls back to the home video.
+            prefs.edit().remove(VideoWallpaperService.PREF_VIDEO_URI_LOCK).commit()
+        }
         if (isActive(context, item)) {
             val next = list(context).firstOrNull()
             if (next != null) setActive(context, next)
@@ -124,7 +129,25 @@ object Library {
     fun isActive(context: Context, item: LibraryItem): Boolean =
         prefs(context).getString(VideoWallpaperService.PREF_VIDEO_URI, null) == item.uri(context).toString()
 
-    /** Makes [item] the wallpaper. The running wallpaper picks it up via its preference listener. */
+    /** True if [item] is what the lock screen plays (its own choice, or the home video). */
+    fun isOnLock(context: Context, item: LibraryItem): Boolean {
+        val p = prefs(context)
+        val lock = p.getString(VideoWallpaperService.PREF_VIDEO_URI_LOCK, null)
+            ?: p.getString(VideoWallpaperService.PREF_VIDEO_URI, null)
+        return lock == item.uri(context).toString()
+    }
+
+    /** The gallery item on the lock screen, if any. */
+    fun activeLock(context: Context): LibraryItem? = list(context).firstOrNull { isOnLock(context, it) }
+
+    /** Puts [item] on the lock screen only. */
+    fun setLock(context: Context, item: LibraryItem) {
+        prefs(context).edit()
+            .putString(VideoWallpaperService.PREF_VIDEO_URI_LOCK, item.uri(context).toString())
+            .commit()
+    }
+
+    /** Makes [item] the home-screen wallpaper. The running wallpaper picks it up via its preference listener. */
     fun setActive(context: Context, item: LibraryItem) {
         prefs(context).edit()
             .putString(VideoWallpaperService.PREF_VIDEO_URI, item.uri(context).toString())

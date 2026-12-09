@@ -78,7 +78,7 @@
     <string name="crop_label_settings">Crop mode (for wallpapers added before the editor)</string>
     <string name="share_log">Share diagnostic log</string>
     <string name="about_format">LivePaper v%1$s · offline, no tracking</string>
-    <string name="use_as_wallpaper">Use as wallpaper</string>
+    <string name="use_as_wallpaper">Apply…</string>
     <string name="edit_keep_original">Edit (keeps this original)</string>
     <string name="item_current">Current wallpaper</string>
     <string name="item_not_current">Tap Use to make it current</string>
@@ -151,4 +151,27 @@
     <string name="sort_oldest">Oldest first</string>
     <string name="sort_edited">Edited first</string>
     <string name="sort_note">Auto-change, the Quick Settings tile and double-tap follow this order.</string>
+    <!-- Home / lock -->
+    <string name="lock_wallpaper_label">LivePaper · Lock screen</string>
+    <string name="lock_wallpaper_description">Plays your LivePaper lock-screen video</string>
+    <string name="live_both">Live on home &amp; lock</string>
+    <string name="live_home">Live on home screen</string>
+    <string name="live_lock">Live on lock screen</string>
+    <string name="live_not_applied">Preview · not applied</string>
+    <string name="badge_home">Home</string>
+    <string name="badge_lock">Lock</string>
+    <string name="badge_home_lock">Home · Lock</string>
+    <string name="apply_title">Apply “%1$s”</string>
+    <string name="apply_home">Home screen</string>
+    <string name="apply_lock">Lock screen</string>
+    <string name="apply_both">Home &amp; lock screen</string>
+    <string name="apply_note">First time on a screen, Android shows its wallpaper preview: tap Set wallpaper and choose the matching screen. After that, switching is instant.</string>
+    <string name="applied_home">Applied to home screen</string>
+    <string name="applied_lock">Applied to lock screen</string>
+    <string name="applied_both">Applied to home &amp; lock screen</string>
+    <string name="picker_hint_home">Tap “Set wallpaper”, then choose “Home screen”</string>
+    <string name="picker_hint_lock">Tap “Set wallpaper”, then choose “Lock screen”</string>
+    <string name="picker_hint_both">Tap “Set wallpaper”, then choose “Home and lock screens”</string>
+    <string name="lock_needs_14">A separate lock-screen video needs Android 14 or newer</string>
+    <string name="item_not_applied">Not applied · tap Apply to use it</string>
 </resources>
