@@ -3,237 +3,231 @@ package io.github.codeg0blin.videowallpaper
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.View
+import android.util.LruCache
 import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import androidx.preference.PreferenceManager
-import io.github.codeg0blin.videowallpaper.R
-import io.github.codeg0blin.videowallpaper.VideoWallpaperService
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.slider.Slider
 import io.github.codeg0blin.videowallpaper.databinding.ActivityMainBinding
+import io.github.codeg0blin.videowallpaper.databinding.ItemAddBinding
+import io.github.codeg0blin.videowallpaper.databinding.ItemGalleryBinding
+import java.io.File
+import java.util.concurrent.Executors
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Lets the user pick a video, preview it, and set it as a live wallpaper
- * via the system's live-wallpaper picker. Exposes playback speed and
- * crop-mode controls, both applied live to the preview and persisted for
- * [VideoWallpaperService] to read. Live wallpapers apply to both home and
- * lock screen simultaneously — Android does not support independent
- * live wallpapers per surface.
+ * Home screen: the current wallpaper (styled like a lock screen) with Edit,
+ * Speed and Apply, the wallpaper gallery as a grid, and auto-change. Rarely
+ * used options live in bottom sheets. Glass look: the background is a
+ * blurred copy of the current wallpaper and the panels are translucent.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: SharedPreferences
-    private var selectedVideoUri: Uri? = null
-
-    // In-app preview for GIFs (video keeps using the VideoView).
     private lateinit var gifPreview: GifPreview
+
+    /** URI currently shown in the preview card (gallery file or legacy pick). */
+    private var shownUri: String? = null
     private var showingGif = false
-
-    // Current preview MediaPlayer, captured so we can re-apply speed when the
-    // slider moves without needing to re-prepare the whole VideoView.
     private var previewPlayer: MediaPlayer? = null
-    private var currentSpeed: Float = VideoWallpaperService.Companion.DEFAULT_SPEED
-    private var currentScalingMode: Int = VideoWallpaperService.Companion.DEFAULT_SCALING_MODE
+    private var currentSpeed = VideoWallpaperService.DEFAULT_SPEED
 
-    // Debounce handler — delays writing speed to prefs until 500ms after the
-    // user lifts their finger, so rapid slider adjustments don't each trigger
-    // a wallpaper service re-prepare.
-    private val speedDebounceHandler = Handler(Looper.getMainLooper())
-    private val speedDebounceRunnable = Runnable {
-        prefs.edit().putFloat(VideoWallpaperService.Companion.PREF_PLAYBACK_SPEED, currentSpeed).apply()
+    private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
+    private val thumbCache = LruCache<String, Bitmap>(80)
+    private val adapter = GridAdapter()
+    private var items: List<LibraryItem> = emptyList()
+
+    private val speedWrite = Runnable {
+        prefs.edit().putFloat(VideoWallpaperService.PREF_PLAYBACK_SPEED, currentSpeed).apply()
     }
 
-    private val pickVideoLauncher =
+    private val pickLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) onVideoPicked(uri)
+            if (uri != null) onPicked(uri)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        binding.versionText.text = getString(R.string.version_format, appVersionName())
-
         prefs = PreferenceManager.getDefaultSharedPreferences(this)
         gifPreview = GifPreview(binding.previewGif)
-        binding.previewFrame.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
-                applyCropToVideoPreview()
-            }
+        currentSpeed = prefs.getFloat(VideoWallpaperService.PREF_PLAYBACK_SPEED, VideoWallpaperService.DEFAULT_SPEED)
+
+        // Draw behind the status/navigation bars, keeping content clear of them.
+        ViewCompat.setOnApplyWindowInsetsListener(binding.content) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.updatePadding(top = bars.top + dp(12), bottom = bars.bottom + dp(24))
+            insets
         }
 
-        currentSpeed = prefs.getFloat(VideoWallpaperService.Companion.PREF_PLAYBACK_SPEED, VideoWallpaperService.Companion.DEFAULT_SPEED)
-        currentScalingMode = prefs.getInt(VideoWallpaperService.Companion.PREF_SCALING_MODE, VideoWallpaperService.Companion.DEFAULT_SCALING_MODE)
-
-        setupSpeedControl()
-        setupCropControl()
-        restoreSelection()
-
-        // Hidden diagnostics: long-press the title to share the wallpaper's
-        // event log (so problems can be reported from the phone alone).
-        binding.titleText.setOnLongClickListener {
-            val text = "LivePaper ${appVersionName()} diagnostic log\n" +
-                    "Android ${android.os.Build.VERSION.RELEASE}, ${android.os.Build.MODEL}\n\n" +
-                    DiagLog.dump(this)
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, text)
-            }
-            startActivity(Intent.createChooser(send, "Share diagnostic log"))
-            true
+        binding.grid.layoutManager = GridLayoutManager(this, 4)
+        binding.grid.adapter = adapter
+        binding.previewFrame.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) sizeVideoPreview()
         }
 
-        binding.pickButton.setOnClickListener {
-            pickVideoLauncher.launch(arrayOf("video/*", "image/gif"))
-        }
-
-        binding.galleryButton.setOnClickListener {
-            startActivity(Intent(this, GalleryActivity::class.java))
-        }
-
-        binding.setWallpaperButton.setOnClickListener {
-            launchLiveWallpaperPicker()
-        }
+        binding.settingsButton.setOnClickListener { showSettingsSheet() }
+        binding.editButton.setOnClickListener { editCurrent() }
+        binding.speedButton.setOnClickListener { showSpeedSheet() }
+        binding.applyButton.setOnClickListener { applyWallpaper() }
+        binding.autoRow.setOnClickListener { showAutoSheet() }
+        binding.titleText.setOnLongClickListener { shareDiagnosticLog(); true }
     }
 
-    /** The installed app's own versionName, so the on-screen label can't drift from build.gradle.kts. */
-    @Suppress("DEPRECATION")
-    private fun appVersionName(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: ""
-    } catch (e: PackageManager.NameNotFoundException) {
-        ""
+    override fun onResume() {
+        super.onResume()
+        refresh()
+        if (showingGif) gifPreview.start()
+        else if (shownUri != null && !binding.previewVideo.isPlaying) binding.previewVideo.start()
     }
 
-    // --- Speed control -------------------------------------------------
-
-    /**
-     * SeekBar progress (0..35) maps to speed 0.25x..2.0x in 0.05x steps,
-     * with progress 15 landing exactly on 1.0x (normal speed) so the default
-     * thumb position reads naturally as "no change."
-     */
-    private fun progressToSpeed(progress: Int): Float = 0.25f + (progress * 0.05f)
-    private fun speedToProgress(speed: Float): Int = (((speed - 0.25f) / 0.05f) + 0.5f).toInt()
-
-    private fun setupSpeedControl() {
-        binding.speedSeekBar.progress = speedToProgress(currentSpeed).coerceIn(0, 35)
-        updateSpeedLabel(currentSpeed)
-
-        binding.speedSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                val speed = progressToSpeed(progress)
-                updateSpeedLabel(speed)
-                if (fromUser) {
-                    currentSpeed = speed
-                    applySpeedToPreview(speed)
-                    gifPreview.setSpeed(speed)
-                }
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                // Cancel any pending debounced write when the user starts
-                // dragging again before the delay has elapsed.
-                speedDebounceHandler.removeCallbacks(speedDebounceRunnable)
-            }
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                // Write to prefs 500ms after finger lifts — giving the user
-                // time to make a second adjustment before the wallpaper
-                // service does an expensive re-prepare.
-                speedDebounceHandler.postDelayed(speedDebounceRunnable, 500L)
-            }
-        })
+    override fun onPause() {
+        super.onPause()
+        gifPreview.pause()
+        if (binding.previewVideo.isPlaying) binding.previewVideo.pause()
     }
 
-    private fun updateSpeedLabel(speed: Float) {
-        binding.speedValueText.text = String.format("%.2fx", speed)
+    override fun onDestroy() {
+        super.onDestroy()
+        gifPreview.release()
+        main.removeCallbacksAndMessages(null)
+        io.shutdown()
     }
 
-    private fun applySpeedToPreview(speed: Float) {
-        val player = previewPlayer ?: return
-        try {
-            if (!player.isPlaying) player.start()
-            player.playbackParams = PlaybackParams().setSpeed(speed)
-        } catch (e: IllegalStateException) {
-            // Player not in a state that accepts speed changes right now (e.g.
-            // mid-teardown) — safe to ignore, the next prepare will apply it.
+    // --- State -----------------------------------------------------------
+
+    private fun selectedUri(): String? =
+        prefs.getString(VideoWallpaperService.PREF_VIDEO_URI, null)?.takeIf { uriStillUsable(it) }
+
+    private fun uriStillUsable(s: String): Boolean = try {
+        val uri = Uri.parse(s)
+        if (uri.scheme == "file") File(uri.path ?: "").exists()
+        else contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun isLive(): Boolean = try {
+        WallpaperManager.getInstance(this).wallpaperInfo?.packageName == packageName
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Re-reads everything (gallery, selection, live state) and updates the screen. */
+    private fun refresh() {
+        items = Library.list(this)
+        val selected = selectedUri()
+        val current = items.firstOrNull { it.uri(this).toString() == selected }
+
+        if (selected != shownUri) {
+            shownUri = selected
+            if (selected == null) showNoSelection() else showPreview(Uri.parse(selected))
         }
-    }
+        updateBackground(current)
 
-    // --- Crop / scaling mode control ------------------------------------
-
-    private fun setupCropControl() {
-        val initialCheckedId = if (currentScalingMode == MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT) {
-            binding.cropFitButton.id
+        val live = isLive()
+        binding.liveDot.setBackgroundResource(if (live) R.drawable.dot_live else R.drawable.dot_off)
+        binding.liveText.setText(if (live) R.string.live_on else R.string.live_off)
+        binding.livePill.visibility = if (selected != null) View.VISIBLE else View.GONE
+        if (live) {
+            binding.applyButton.setText(R.string.action_applied)
+            binding.applyButton.setBackgroundResource(R.drawable.bg_glass)
+            binding.applyButton.setTextColor(0xFF7DFFB8.toInt())
         } else {
-            binding.cropFillButton.id
+            binding.applyButton.setText(R.string.action_apply)
+            binding.applyButton.setBackgroundResource(R.drawable.bg_accent_glass)
+            binding.applyButton.setTextColor(0xFFFFFFFF.toInt())
         }
-        binding.cropToggleGroup.check(initialCheckedId)
 
-        binding.cropToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked) return@addOnButtonCheckedListener
-            currentScalingMode = if (checkedId == binding.cropFitButton.id) {
-                MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT
-            } else {
-                MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
-            }
-            prefs.edit().putInt(VideoWallpaperService.Companion.PREF_SCALING_MODE, currentScalingMode).apply()
-            applyCropToGifPreview()
-            applyCropToVideoPreview()
-            // Crop mode for VideoView itself is controlled by view scaleType,
-            // which VideoView doesn't expose directly the way MediaPlayer does
-            // for a raw Surface — the preview already fills its card via
-            // layout_gravity=center, so this setting's visual effect is most
-            // apparent once actually set as a wallpaper. We still persist it
-            // here so the wallpaper service picks it up immediately.
+        if (current != null && (current.edited || current.lookName != null)) {
+            binding.editedPill.visibility = View.VISIBLE
+            binding.editedPill.text = getString(R.string.item_title_edited, current.lookName ?: getString(R.string.badge_edited))
+        } else {
+            binding.editedPill.visibility = View.GONE
         }
+
+        binding.speedButton.text = getString(R.string.action_speed_format, speedLabel(currentSpeed))
+        binding.countText.text = getString(R.string.count_format, items.size)
+        binding.autoValue.text = rotateLabel(prefs.getInt(VideoWallpaperService.PREF_ROTATE_HOURS, 0)) + "  ›"
+        adapter.notifyDataSetChanged()
     }
 
-    // --- Video selection -------------------------------------------------
+    private fun speedLabel(s: Float) = String.format(java.util.Locale.US, "%.2fx", s)
 
-    private fun restoreSelection() {
-        val saved = prefs.getString(VideoWallpaperService.Companion.PREF_VIDEO_URI, null)
-        val uri = if (saved.isNullOrBlank()) null else try {
-            Uri.parse(saved)
-        } catch (e: Exception) {
-            // Stored value was somehow malformed — treat as no selection
-            // rather than crashing on launch.
-            null
-        }
-        if (uri == null) {
-            showNoSelection()
+    private fun rotateLabel(hours: Int): String =
+        if (hours <= 0) getString(R.string.rotate_off)
+        else resources.getQuantityString(R.plurals.rotate_every_hours, hours, hours)
+
+    /** Blurred copy of the current wallpaper's thumbnail behind everything. */
+    private fun updateBackground(current: LibraryItem?) {
+        if (current == null) {
+            binding.bgImage.setImageDrawable(null)
             return
         }
-
-        // Gallery items are our own files; legacy picks need a persisted grant.
-        val stillAvailable = if (uri.scheme == "file") {
-            java.io.File(uri.path ?: "").exists()
-        } else {
-            contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
-        }
-        if (stillAvailable) {
-            selectedVideoUri = uri
-            showPreview(uri)
-        } else {
-            showNoSelection()
+        loadThumb(current) { bmp ->
+            if (Build.VERSION.SDK_INT >= 31) {
+                binding.bgImage.setImageBitmap(bmp)
+                binding.bgImage.setRenderEffect(RenderEffect.createBlurEffect(70f, 70f, Shader.TileMode.CLAMP))
+            } else {
+                // Older Android: a tiny copy scaled up with filtering reads as a blur.
+                binding.bgImage.setImageBitmap(Bitmap.createScaledBitmap(bmp, 12, max(1, 12 * bmp.height / bmp.width), true))
+            }
         }
     }
 
+    private fun loadThumb(item: LibraryItem, onLoaded: (Bitmap) -> Unit) {
+        thumbCache.get(item.id)?.let { onLoaded(it); return }
+        io.execute {
+            var bmp = BitmapFactory.decodeFile(item.thumbFile(this).absolutePath)
+            if (bmp == null && Library.makeThumbnail(this, item)) {
+                bmp = BitmapFactory.decodeFile(item.thumbFile(this).absolutePath)
+            }
+            if (bmp != null) main.post {
+                thumbCache.put(item.id, bmp)
+                if (!isDestroyed) onLoaded(bmp)
+            }
+        }
+    }
+
+    // --- Preview card ----------------------------------------------------
+
     private fun showNoSelection() {
-        selectedVideoUri = null
         showingGif = false
         gifPreview.stop()
         binding.previewVideo.stopPlayback()
@@ -241,35 +235,122 @@ class MainActivity : AppCompatActivity() {
         binding.previewVideo.visibility = View.GONE
         binding.previewGif.visibility = View.GONE
         binding.noVideoText.visibility = View.VISIBLE
-        binding.setWallpaperButton.isEnabled = false
     }
 
-    private fun onVideoPicked(uri: Uri) {
+    private fun showPreview(uri: Uri) {
+        binding.noVideoText.visibility = View.GONE
         if (GifFiles.looksLikeGif(contentResolver, uri)) {
-            importGif(uri)
+            gifPreview.load(contentResolver, uri) { ok ->
+                if (!ok) return@load
+                showingGif = true
+                binding.previewVideo.stopPlayback()
+                binding.previewVideo.visibility = View.GONE
+                previewPlayer = null
+                binding.previewGif.visibility = View.VISIBLE
+                gifPreview.setSpeed(currentSpeed)
+                gifPreview.start()
+            }
             return
         }
-        // Videos go through the editor (trim / crop / compress), which saves
-        // the result into the gallery and makes it the active wallpaper.
-        // onResume() then picks up the new selection.
-        val intent = Intent(this, EditorActivity::class.java)
-            .setData(uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(intent)
+        showingGif = false
+        gifPreview.stop()
+        binding.previewGif.visibility = View.GONE
+        binding.previewVideo.visibility = View.VISIBLE
+        binding.previewVideo.setVideoURI(uri)
+        binding.previewVideo.setOnPreparedListener { mp ->
+            mp.isLooping = true
+            mp.setVolume(0f, 0f)
+            previewPlayer = mp
+            sizeVideoPreview()
+            binding.previewVideo.start()
+            applySpeedToPreview(currentSpeed)
+        }
     }
 
-    /**
-     * Copies a GIF into the gallery as-is (GIFs aren't edited), checking it
-     * decodes first so a damaged file never replaces a working wallpaper.
-     */
+    /** Sizes the VideoView to cover the card (centre crop); the card clips the rest. */
+    private fun sizeVideoPreview() {
+        val player = previewPlayer ?: return
+        val vw = try { player.videoWidth } catch (e: IllegalStateException) { 0 }
+        val vh = try { player.videoHeight } catch (e: IllegalStateException) { 0 }
+        val fw = binding.previewFrame.width
+        val fh = binding.previewFrame.height
+        if (vw <= 0 || vh <= 0 || fw <= 0 || fh <= 0) return
+        val scale = max(fw.toFloat() / vw, fh.toFloat() / vh)
+        val params = binding.previewVideo.layoutParams as FrameLayout.LayoutParams
+        params.width = (vw * scale).roundToInt()
+        params.height = (vh * scale).roundToInt()
+        params.gravity = Gravity.CENTER
+        binding.previewVideo.layoutParams = params
+    }
+
+    private fun applySpeedToPreview(speed: Float) {
+        val p = previewPlayer ?: return
+        try {
+            if (!p.isPlaying) p.start()
+            p.playbackParams = PlaybackParams().setSpeed(speed)
+        } catch (e: IllegalStateException) {
+            // Mid-teardown; the next prepare applies it.
+        }
+    }
+
+    // --- Actions ---------------------------------------------------------
+
+    private fun editCurrent() {
+        val selected = selectedUri()
+        if (selected == null) {
+            Toast.makeText(this, R.string.add_first, Toast.LENGTH_SHORT).show()
+            pickLauncher.launch(arrayOf("video/*", "image/gif"))
+            return
+        }
+        val item = items.firstOrNull { it.uri(this).toString() == selected }
+        if (item != null) editItem(item) else openEditor(Uri.parse(selected), fromItem = false)
+    }
+
+    private fun editItem(item: LibraryItem) {
+        if (item.isGif) {
+            Toast.makeText(this, R.string.gif_not_editable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        openEditor(item.uri(this), fromItem = true)
+    }
+
+    private fun openEditor(uri: Uri, fromItem: Boolean) {
+        startActivity(
+            Intent(this, EditorActivity::class.java)
+                .setData(uri)
+                .putExtra(EditorActivity.EXTRA_FROM_ITEM, fromItem)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        )
+    }
+
+    private fun applyWallpaper() {
+        if (selectedUri() == null) {
+            Toast.makeText(this, R.string.select_video_first, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (isLive()) {
+            Toast.makeText(this, R.string.already_applied, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+            .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(this, VideoWallpaperService::class.java))
+        if (intent.resolveActivity(packageManager) != null) startActivity(intent)
+        else Toast.makeText(this, R.string.error_live_wallpaper_unavailable, Toast.LENGTH_LONG).show()
+    }
+
+    private fun onPicked(uri: Uri) {
+        if (GifFiles.looksLikeGif(contentResolver, uri)) importGif(uri) else openEditor(uri, fromItem = false)
+    }
+
+    /** GIFs aren't edited: validated, then copied into the gallery as-is. */
     private fun importGif(uri: Uri) {
         Toast.makeText(this, R.string.importing_gif, Toast.LENGTH_SHORT).show()
         val app = applicationContext
-        Thread {
+        io.execute {
             val item = LibraryItem(Library.newId(), System.currentTimeMillis(), 0L, isGif = true)
             val ok = try {
                 val bytes = GifFiles.readBytes(app.contentResolver, uri)
-                GifDecoder.parse(bytes) // throws if unusable
+                GifDecoder.parse(bytes)
                 item.mediaFile(app).writeBytes(bytes)
                 Library.makeThumbnail(app, item)
                 Library.add(app, item)
@@ -279,202 +360,184 @@ class MainActivity : AppCompatActivity() {
                 item.thumbFile(app).delete()
                 false
             }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
+            main.post {
+                if (isDestroyed) return@post
                 if (ok) {
                     Library.setActive(app, item)
                     Toast.makeText(this, R.string.gif_added, Toast.LENGTH_SHORT).show()
-                    restoreSelection()
+                    refresh()
                 } else {
-                    Toast.makeText(this, getString(R.string.error_gif_unusable), Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, R.string.error_gif_unusable, Toast.LENGTH_LONG).show()
                 }
             }
-        }.start()
-    }
-
-    // --- Video preview crop ------------------------------------------------
-
-    /**
-     * Makes the video preview show the chosen crop mode the way the wallpaper
-     * does. VideoView always fits the whole picture inside its own bounds, so
-     * rather than replacing it, we size the view itself: for Fit it is the
-     * largest size that fits the preview card, for Fill the smallest size
-     * that covers it, and the card (the parent frame) clips whatever sticks
-     * out. The size keeps the video's aspect ratio, so VideoView adds no
-     * letterboxing of its own. Does nothing until the player knows the
-     * video's size and the frame has been laid out.
-     */
-    private fun applyCropToVideoPreview() {
-        val player = previewPlayer ?: return
-        val frame = binding.previewFrame
-        val videoW = try { player.videoWidth } catch (e: IllegalStateException) { 0 }
-        val videoH = try { player.videoHeight } catch (e: IllegalStateException) { 0 }
-        val frameW = frame.width
-        val frameH = frame.height
-        if (videoW <= 0 || videoH <= 0 || frameW <= 0 || frameH <= 0) return
-
-        val scaleX = frameW.toFloat() / videoW
-        val scaleY = frameH.toFloat() / videoH
-        val scale = if (currentScalingMode == MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT) {
-            min(scaleX, scaleY)
-        } else {
-            max(scaleX, scaleY)
-        }
-        val width = (videoW * scale).roundToInt()
-        val height = (videoH * scale).roundToInt()
-
-        val params = binding.previewVideo.layoutParams as? FrameLayout.LayoutParams ?: return
-        if (params.width != width || params.height != height || params.gravity != Gravity.CENTER) {
-            params.width = width
-            params.height = height
-            params.gravity = Gravity.CENTER
-            binding.previewVideo.layoutParams = params
         }
     }
 
-    // --- GIF preview ------------------------------------------------------
+    private fun useItem(item: LibraryItem) {
+        if (Library.isActive(this, item)) return
+        Library.setActive(this, item)
+        Toast.makeText(this, R.string.wallpaper_changed, Toast.LENGTH_SHORT).show()
+        refresh()
+    }
 
-    private fun applyCropToGifPreview() {
-        binding.previewGif.scaleType =
-            if (currentScalingMode == MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT) {
-                ImageView.ScaleType.FIT_CENTER
-            } else {
-                ImageView.ScaleType.CENTER_CROP
+    private fun confirmDelete(item: LibraryItem) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.delete_title)
+            .setMessage(R.string.delete_message)
+            .setPositiveButton(R.string.delete) { _, _ ->
+                Library.remove(this, item)
+                thumbCache.remove(item.id)
+                refresh()
             }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
-    /**
-     * Loads [uri] as a GIF in the background. On success it becomes the
-     * selection (saved to prefs only when [persistSelection] is true, i.e.
-     * the user just picked it) and the preview switches to the GIF. On
-     * failure the previous selection and preview are left alone.
-     */
-    private fun loadGifPreview(uri: Uri, persistSelection: Boolean) {
-        gifPreview.load(contentResolver, uri) { ok ->
-            if (!ok) {
-                if (persistSelection) {
-                    Toast.makeText(this, getString(R.string.error_gif_unusable), Toast.LENGTH_LONG).show()
-                    // Give back the permission we took for a file we won't use,
-                    // unless it is the file already selected.
-                    if (uri != selectedVideoUri && uri.scheme == "content") {
-                        try {
-                            contentResolver.releasePersistableUriPermission(
-                                uri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            )
-                        } catch (e: SecurityException) {
-                            // Nothing to release.
-                        }
-                    }
-                } else {
-                    // Restoring a saved selection that no longer loads: treat as no selection.
-                    selectedVideoUri = null
+    private fun shareDiagnosticLog() {
+        val text = "LivePaper ${appVersionName()} diagnostic log\n" +
+                "Android ${Build.VERSION.RELEASE}, ${Build.MODEL}\n\n" + DiagLog.dump(this)
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        startActivity(Intent.createChooser(send, getString(R.string.share_log)))
+    }
+
+    @Suppress("DEPRECATION")
+    private fun appVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+    } catch (e: PackageManager.NameNotFoundException) {
+        ""
+    }
+
+    // --- Bottom sheets ---------------------------------------------------
+
+    /** A glass bottom sheet; on Android 12+ the screen behind it is blurred for real. */
+    private fun sheet(layout: Int, bind: (View, BottomSheetDialog) -> Unit) {
+        val dialog = BottomSheetDialog(this, R.style.GlassSheetDialog)
+        val view = layoutInflater.inflate(layout, null)
+        bind(view, dialog)
+        dialog.setContentView(view)
+        if (Build.VERSION.SDK_INT >= 31 && windowManager.isCrossWindowBlurEnabled) {
+            dialog.window?.let { w ->
+                w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                w.attributes = w.attributes.apply { blurBehindRadius = dp(24) }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showSpeedSheet() = sheet(R.layout.sheet_speed) { v, _ ->
+        val slider = v.findViewById<Slider>(R.id.speedSlider)
+        val label = v.findViewById<TextView>(R.id.speedValue)
+        slider.value = (Math.round(currentSpeed * 20f) / 20f).coerceIn(0.25f, 2f)
+        label.text = speedLabel(slider.value)
+        slider.addOnChangeListener { _, value, fromUser ->
+            label.text = speedLabel(value)
+            if (!fromUser) return@addOnChangeListener
+            currentSpeed = value
+            applySpeedToPreview(value)
+            gifPreview.setSpeed(value)
+            binding.speedButton.text = getString(R.string.action_speed_format, speedLabel(value))
+            // Debounced: the wallpaper re-applies speed on each write.
+            main.removeCallbacks(speedWrite)
+            main.postDelayed(speedWrite, 400)
+        }
+    }
+
+    private fun showAutoSheet() = sheet(R.layout.sheet_options) { v, d ->
+        v.findViewById<TextView>(R.id.sheetTitle).setText(R.string.rotate_dialog_title)
+        val list = v.findViewById<ViewGroup>(R.id.optionList)
+        val current = prefs.getInt(VideoWallpaperService.PREF_ROTATE_HOURS, 0)
+        for (hours in listOf(0, 1, 3, 6, 12, 24)) {
+            val row = layoutInflater.inflate(R.layout.sheet_row, list, false) as TextView
+            row.text = rotateLabel(hours)
+            if (hours == current) row.setBackgroundResource(R.drawable.bg_accent_glass)
+            row.setOnClickListener {
+                prefs.edit()
+                    .putInt(VideoWallpaperService.PREF_ROTATE_HOURS, hours)
+                    .putLong(VideoWallpaperService.PREF_LAST_ROTATION_AT, System.currentTimeMillis())
+                    .apply()
+                if (hours > 0 && items.size < 2) {
+                    Toast.makeText(this, R.string.rotate_needs_two, Toast.LENGTH_LONG).show()
                 }
-                return@load
+                d.dismiss()
+                refresh()
             }
+            list.addView(row)
+        }
+    }
 
-            selectedVideoUri = uri
-            if (persistSelection) {
-                prefs.edit().putString(VideoWallpaperService.Companion.PREF_VIDEO_URI, uri.toString()).apply()
+    private fun showSettingsSheet() = sheet(R.layout.sheet_settings) { v, d ->
+        val group = v.findViewById<MaterialButtonToggleGroup>(R.id.cropToggleGroup)
+        val mode = prefs.getInt(VideoWallpaperService.PREF_SCALING_MODE, VideoWallpaperService.DEFAULT_SCALING_MODE)
+        group.check(if (mode == MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT) R.id.cropFitButton else R.id.cropFillButton)
+        group.addOnButtonCheckedListener { _, id, checked ->
+            if (!checked) return@addOnButtonCheckedListener
+            val m = if (id == R.id.cropFitButton) MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            else MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+            prefs.edit().putInt(VideoWallpaperService.PREF_SCALING_MODE, m).apply()
+        }
+        v.findViewById<View>(R.id.shareLogRow).setOnClickListener { d.dismiss(); shareDiagnosticLog() }
+        v.findViewById<TextView>(R.id.aboutText).text = getString(R.string.about_format, appVersionName())
+    }
+
+    private fun showItemSheet(item: LibraryItem) = sheet(R.layout.sheet_item) { v, d ->
+        val active = Library.isActive(this, item)
+        loadThumb(item) { v.findViewById<ImageView>(R.id.itemThumb).setImageBitmap(it) }
+        v.findViewById<TextView>(R.id.itemTitle).text = when {
+            item.edited || item.lookName != null ->
+                getString(R.string.item_title_edited, item.lookName ?: getString(R.string.badge_edited))
+            item.isGif -> getString(R.string.item_title_gif)
+            else -> getString(R.string.item_title_plain)
+        }
+        v.findViewById<TextView>(R.id.itemSub).setText(if (active) R.string.item_current else R.string.item_not_current)
+        v.findViewById<View>(R.id.itemUse).apply {
+            visibility = if (active) View.GONE else View.VISIBLE
+            setOnClickListener { d.dismiss(); useItem(item) }
+        }
+        v.findViewById<View>(R.id.itemEdit).apply {
+            visibility = if (item.isGif) View.GONE else View.VISIBLE
+            setOnClickListener { d.dismiss(); editItem(item) }
+        }
+        v.findViewById<View>(R.id.itemDelete).setOnClickListener { d.dismiss(); confirmDelete(item) }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+    // --- Grid ------------------------------------------------------------
+
+    private inner class GridAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        private inner class AddHolder(val b: ItemAddBinding) : RecyclerView.ViewHolder(b.root)
+        private inner class ItemHolder(val b: ItemGalleryBinding) : RecyclerView.ViewHolder(b.root)
+
+        override fun getItemCount() = items.size + 1
+        override fun getItemViewType(position: Int) = if (position == 0) 0 else 1
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val inf = LayoutInflater.from(parent.context)
+            return if (viewType == 0) AddHolder(ItemAddBinding.inflate(inf, parent, false))
+            else ItemHolder(ItemGalleryBinding.inflate(inf, parent, false))
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            if (holder is AddHolder) {
+                holder.b.addTile.setOnClickListener { pickLauncher.launch(arrayOf("video/*", "image/gif")) }
+                return
             }
-            showingGif = true
-
-            binding.previewVideo.stopPlayback()
-            binding.previewVideo.visibility = View.GONE
-            previewPlayer = null
-            binding.noVideoText.visibility = View.GONE
-            binding.previewGif.visibility = View.VISIBLE
-            applyCropToGifPreview()
-            gifPreview.setSpeed(currentSpeed)
-            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-                gifPreview.start()
+            val b = (holder as ItemHolder).b
+            val item = items[position - 1]
+            val active = Library.isActive(this@MainActivity, item)
+            b.activeBorder.visibility = if (active) View.VISIBLE else View.GONE
+            b.editedBadge.visibility = if (item.edited) View.VISIBLE else View.GONE
+            when {
+                active -> { b.badge.visibility = View.VISIBLE; b.badge.setText(R.string.badge_current) }
+                item.isGif -> { b.badge.visibility = View.VISIBLE; b.badge.setText(R.string.badge_gif) }
+                else -> b.badge.visibility = View.GONE
             }
-            binding.setWallpaperButton.isEnabled = true
+            b.thumb.tag = item.id
+            b.thumb.setImageDrawable(null)
+            loadThumb(item) { if (b.thumb.tag == item.id) b.thumb.setImageBitmap(it) }
+            b.thumb.setOnClickListener { useItem(item) }
+            b.thumb.setOnLongClickListener { showItemSheet(item); true }
+            b.moreButton.setOnClickListener { showItemSheet(item) }
         }
-    }
-
-    private fun showPreview(uri: Uri) {
-        if (GifFiles.looksLikeGif(contentResolver, uri)) {
-            loadGifPreview(uri, persistSelection = false)
-        } else {
-            showVideoPreview(uri)
-        }
-    }
-
-    private fun showVideoPreview(uri: Uri) {
-        showingGif = false
-        gifPreview.stop()
-        binding.previewGif.visibility = View.GONE
-        binding.noVideoText.visibility = View.GONE
-        binding.previewVideo.visibility = View.VISIBLE
-        binding.previewVideo.setVideoURI(uri)
-        binding.previewVideo.setOnPreparedListener { mp ->
-            mp.isLooping = true
-            mp.setVolume(0f, 0f)
-            previewPlayer = mp
-            applyCropToVideoPreview()
-            binding.previewVideo.start()
-            applySpeedToPreview(currentSpeed)
-        }
-
-        binding.setWallpaperButton.isEnabled = true
-    }
-
-    private fun launchLiveWallpaperPicker() {
-        if (selectedVideoUri == null) {
-            Toast.makeText(this, getString(R.string.select_video_first), Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
-        intent.putExtra(
-            WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-            ComponentName(this, VideoWallpaperService::class.java)
-        )
-
-        if (intent.resolveActivity(packageManager) != null) {
-            startActivity(intent)
-        } else {
-            Toast.makeText(this, getString(R.string.error_live_wallpaper_unavailable), Toast.LENGTH_LONG).show()
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        val saved = prefs.getString(VideoWallpaperService.Companion.PREF_VIDEO_URI, null)
-        if (saved != selectedVideoUri?.toString()) {
-            // Changed in the editor or gallery while we were away.
-            restoreSelection()
-            return
-        }
-        if (showingGif) {
-            gifPreview.start()
-            return
-        }
-        selectedVideoUri?.let {
-            if (!binding.previewVideo.isPlaying) {
-                binding.previewVideo.start()
-            }
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        gifPreview.pause()
-        if (binding.previewVideo.isPlaying) {
-            binding.previewVideo.pause()
-        }
-        // previewPlayer is deliberately kept: VideoView reuses the same
-        // MediaPlayer when the activity resumes, and clearing it here left
-        // the speed slider with nothing to control until a new video was
-        // picked. If VideoView does release its player (surface destroyed),
-        // its prepared listener runs again and replaces this reference, and
-        // applySpeedToPreview already tolerates a stale player.
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        gifPreview.release()
-        speedDebounceHandler.removeCallbacks(speedDebounceRunnable)
     }
 }

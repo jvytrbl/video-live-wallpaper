@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_glass_strong"
+    android:orientation="vertical"
+    android:paddingStart="20dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="20dp"
+    android:paddingBottom="28dp">
+
+    <View
+        android:layout_width="40dp"
+        android:layout_height="4dp"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginBottom="14dp"
+        android:background="@drawable/sheet_handle" />
+
+    <TextView style="@style/SheetTitle" android:text="@string/settings" />
+
+    <TextView
+        style="@style/SheetNote"
+        android:layout_marginTop="0dp"
+        android:layout_marginBottom="8dp"
+        android:text="@string/crop_label_settings" />
+
+    <com.google.android.material.button.MaterialButtonToggleGroup
+        android:id="@+id/cropToggleGroup"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:selectionRequired="true"
+        app:singleSelection="true">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/cropFillButton"
+            style="@style/GlassToggle"
+            android:text="@string/crop_fill" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/cropFitButton"
+            style="@style/GlassToggle"
+            android:text="@string/crop_fit" />
+    </com.google.android.material.button.MaterialButtonToggleGroup>
+
+    <TextView
+        android:id="@+id/shareLogRow"
+        style="@style/SheetRow"
+        android:layout_marginTop="14dp"
+        android:text="@string/share_log" />
+
+    <TextView
+        android:id="@+id/aboutText"
+        style="@style/SheetNote" />
+</LinearLayout>

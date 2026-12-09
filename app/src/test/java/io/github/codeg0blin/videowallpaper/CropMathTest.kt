@@ -66,3 +66,30 @@ class CropMathTest {
         assertEquals(2160, o[0])
     }
 }
+
+class ColorGradeTest {
+    @Test
+    fun identityLeavesColorsAlone() {
+        val c = floatArrayOf(0.2f, 0.5f, 0.8f)
+        ColorGrade().apply(c, 0.5f, 0.5f)
+        assertArrayEquals(floatArrayOf(0.2f, 0.5f, 0.8f), c, 1e-4f)
+    }
+
+    @Test
+    fun bwRemovesColor() {
+        val c = floatArrayOf(0.9f, 0.2f, 0.1f)
+        ColorGrade.Preset.BW.grade.apply(c, 0.5f, 0.5f)
+        assertEquals(c[0], c[1], 1e-4f)
+        assertEquals(c[1], c[2], 1e-4f)
+    }
+
+    @Test
+    fun intensityScalesAndPlusClamps() {
+        val half = ColorGrade.Preset.NOIR.grade.scaled(0.5f)
+        assertEquals(-0.5f, half.saturation, 1e-4f)
+        val sum = ColorGrade(saturation = -0.8f) + ColorGrade(saturation = -0.8f)
+        assertEquals(-1f, sum.saturation, 1e-4f)
+        val vig = ColorGrade(vignette = 0.2f) + ColorGrade(vignette = -0.5f)
+        assertEquals(0f, vig.vignette, 1e-4f)
+    }
+}

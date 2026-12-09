@@ -20,6 +20,10 @@ data class LibraryItem(
     val createdAt: Long,
     val durationMs: Long,
     val isGif: Boolean,
+    /** True for a copy made by editing another wallpaper (the original is kept). */
+    val edited: Boolean = false,
+    /** Name of the color look baked in, e.g. "Noir 60%"; null if none. */
+    val lookName: String? = null,
 ) {
     fun mediaFile(context: Context): File =
         File(Library.dir(context), if (isGif) "$id.gif" else "$id.mp4")
@@ -78,6 +82,9 @@ object Library {
         item.mediaFile(context).delete()
         item.thumbFile(context).delete()
     }
+
+    /** The active wallpaper if it is a gallery item. */
+    fun active(context: Context): LibraryItem? = list(context).firstOrNull { isActive(context, it) }
 
     fun isActive(context: Context, item: LibraryItem): Boolean =
         prefs(context).getString(VideoWallpaperService.PREF_VIDEO_URI, null) == item.uri(context).toString()
@@ -153,6 +160,8 @@ object Library {
                     createdAt = o.optLong("createdAt"),
                     durationMs = o.optLong("durationMs"),
                     isGif = o.optBoolean("isGif"),
+                    edited = o.optBoolean("edited"),
+                    lookName = if (o.has("lookName")) o.optString("lookName") else null,
                 )
             }
         } catch (e: Exception) {
@@ -169,6 +178,8 @@ object Library {
                 put("createdAt", it.createdAt)
                 put("durationMs", it.durationMs)
                 put("isGif", it.isGif)
+                put("edited", it.edited)
+                it.lookName?.let { n -> put("lookName", n) }
             })
         }
         // Write to a temp file then rename, so a crash mid-write can't

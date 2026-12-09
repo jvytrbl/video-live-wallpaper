@@ -1,72 +1,62 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.cardview.widget.CardView
+<androidx.constraintlayout.widget.ConstraintLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="4dp"
-    android:foreground="?attr/selectableItemBackground"
-    app:cardBackgroundColor="@color/surface"
-    app:cardCornerRadius="12dp"
-    app:cardElevation="0dp">
+    android:padding="4dp">
 
-    <androidx.constraintlayout.widget.ConstraintLayout
-        android:id="@+id/itemRoot"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content">
+    <ImageView
+        android:id="@+id/thumb"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@drawable/bg_tile_round"
+        android:clipToOutline="true"
+        android:contentDescription="@string/thumb_description"
+        android:foreground="?attr/selectableItemBackground"
+        android:scaleType="centerCrop"
+        app:layout_constraintDimensionRatio="9:16"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
 
-        <ImageView
-            android:id="@+id/thumb"
-            android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:contentDescription="@string/thumb_description"
-            android:scaleType="centerCrop"
-            app:layout_constraintDimensionRatio="9:19.5"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toTopOf="parent" />
+    <View
+        android:id="@+id/activeBorder"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_margin="-3dp"
+        android:background="@drawable/tile_ring"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/thumb"
+        app:layout_constraintEnd_toEndOf="@id/thumb"
+        app:layout_constraintStart_toStartOf="@id/thumb"
+        app:layout_constraintTop_toTopOf="@id/thumb" />
 
-        <View
-            android:id="@+id/activeBorder"
-            android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:background="@drawable/crop_frame_border"
-            android:visibility="gone"
-            app:layout_constraintBottom_toBottomOf="@id/thumb"
-            app:layout_constraintEnd_toEndOf="@id/thumb"
-            app:layout_constraintStart_toStartOf="@id/thumb"
-            app:layout_constraintTop_toTopOf="@id/thumb" />
+    <TextView
+        android:id="@+id/editedBadge"
+        style="@style/GlassBadge"
+        android:text="@string/badge_edited"
+        android:visibility="gone"
+        app:layout_constraintStart_toStartOf="@id/thumb"
+        app:layout_constraintTop_toTopOf="@id/thumb" />
 
-        <TextView
-            android:id="@+id/badge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_margin="6dp"
-            android:background="@drawable/badge_bg"
-            android:paddingStart="6dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="6dp"
-            android:paddingBottom="2dp"
-            android:textColor="@color/text_primary"
-            android:textSize="10sp"
-            android:visibility="gone"
-            app:layout_constraintStart_toStartOf="@id/thumb"
-            app:layout_constraintTop_toTopOf="@id/thumb" />
+    <TextView
+        android:id="@+id/badge"
+        style="@style/GlassBadge"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/thumb"
+        app:layout_constraintStart_toStartOf="@id/thumb" />
 
-        <TextView
-            android:id="@+id/durationText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_margin="6dp"
-            android:background="@drawable/badge_bg_dark"
-            android:paddingStart="6dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="6dp"
-            android:paddingBottom="2dp"
-            android:textColor="@color/text_primary"
-            android:textSize="10sp"
-            app:layout_constraintBottom_toBottomOf="@id/thumb"
-            app:layout_constraintEnd_toEndOf="@id/thumb" />
-
-    </androidx.constraintlayout.widget.ConstraintLayout>
-</androidx.cardview.widget.CardView>
+    <ImageButton
+        android:id="@+id/moreButton"
+        android:layout_width="30dp"
+        android:layout_height="30dp"
+        android:layout_margin="2dp"
+        android:background="@drawable/bg_glass_round"
+        android:contentDescription="@string/more_options"
+        android:padding="4dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_more"
+        app:layout_constraintEnd_toEndOf="@id/thumb"
+        app:layout_constraintTop_toTopOf="@id/thumb" />
+</androidx.constraintlayout.widget.ConstraintLayout>

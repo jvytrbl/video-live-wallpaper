@@ -38,12 +38,12 @@ jobs:
         run: ./gradlew --no-daemon test assembleRelease
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk "LivePaper-1.4.${{ github.run_number }}.apk"
+        run: cp app/build/outputs/apk/release/app-release.apk "LivePaper-1.5.${{ github.run_number }}.apk"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4.${{ github.run_number }}
-          name: LivePaper 1.4.${{ github.run_number }}
+          tag_name: v1.5.${{ github.run_number }}
+          name: LivePaper 1.5.${{ github.run_number }}
           body: Automatic build of ${{ github.sha }}.
-          files: LivePaper-1.4.${{ github.run_number }}.apk
+          files: LivePaper-1.5.${{ github.run_number }}.apk

@@ -16,7 +16,7 @@ android {
         // an update over an app if its versionCode is higher).
         val ciRun = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         versionCode = if (ciRun != null) 100 + ciRun else 14
-        versionName = if (ciRun != null) "1.4.$ciRun" else "1.4.0-local"
+        versionName = if (ciRun != null) "1.5.$ciRun" else "1.5.0-local"
     }
 
     // Release signing key. In GitHub Actions it comes from the

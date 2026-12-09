@@ -97,7 +97,13 @@ class EditorActivity : AppCompatActivity() {
     @Volatile private var regionNorm = floatArrayOf(0f, 0f, 1f, 1f)
 
     // Color look being edited; comparing = finger held down to see the original.
+    // The look = chosen filter at its intensity, plus the Adjust sliders.
     @Volatile private var grade = ColorGrade()
+    private var preset = ColorGrade.Preset.NONE
+    private var intensity = 1f
+    private var offsets = ColorGrade()
+    private var fromItem = false
+    private val filterTiles = mutableListOf<Pair<ColorGrade.Preset, View>>()
     @Volatile private var comparing = false
     private var selectedAdjustment = ColorGrade.Adjustment.EXPOSURE
 
@@ -155,6 +161,8 @@ class EditorActivity : AppCompatActivity() {
             return
         }
         sourceUri = uri
+        fromItem = intent.getBooleanExtra(EXTRA_FROM_ITEM, false)
+        if (fromItem) binding.editorTitle.setText(R.string.action_edit)
 
         if (!readSourceInfo()) {
             Toast.makeText(this, R.string.error_video_unreadable, Toast.LENGTH_LONG).show()
@@ -374,26 +382,91 @@ class EditorActivity : AppCompatActivity() {
         isCheckedIconVisible = false
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
         chipBackgroundColor = ColorStateList(states, intArrayOf(
-            ContextCompat.getColor(context, R.color.accent),
-            ContextCompat.getColor(context, R.color.surface),
+            0xD17C6CF0.toInt(),
+            0x1AFFFFFF,
         ))
         setTextColor(ContextCompat.getColor(context, R.color.text_primary))
-        chipStrokeWidth = 0f
+        chipStrokeColor = ColorStateList.valueOf(0x2EFFFFFF)
+        chipStrokeWidth = resources.displayMetrics.density
+    }
+
+    private fun recomputeGrade() {
+        grade = preset.grade.scaled(intensity) + offsets
+        requestRender()
+    }
+
+    /** Name for the saved look, e.g. "Noir 60%", "Noir + tweaks", "Custom". */
+    private fun lookName(): String? {
+        if (grade.isIdentity) return null
+        val tweaked = !offsets.isIdentity
+        if (preset == ColorGrade.Preset.NONE) return "Custom"
+        var n = preset.label
+        if (intensity < 0.995f) n += " ${(intensity * 100).roundToInt()}%"
+        if (tweaked) n += " + tweaks"
+        return n
     }
 
     private fun setupFilters() {
-        ColorGrade.Preset.values().forEach { preset ->
-            val chip = makeChip(preset.label)
-            chip.id = View.generateViewId()
-            chip.tag = preset
-            chip.setOnCheckedChangeListener { _, isChecked ->
-                if (!isChecked) return@setOnCheckedChangeListener
-                grade = preset.grade
-                updateAdjustSlider()
-                requestRender()
+        val size = (52 * resources.displayMetrics.density).roundToInt()
+        for (p in ColorGrade.Preset.values()) {
+            val tile = layoutInflater.inflate(R.layout.item_filter, binding.filterRow, false)
+            tile.findViewById<android.widget.TextView>(R.id.filterLabel).text = p.label
+            tile.contentDescription = p.label
+            tile.setOnClickListener {
+                preset = p
+                intensity = 1f
+                binding.intensitySlider.value = 100f
+                binding.intensityValue.text = "100%"
+                binding.intensityRow.visibility = if (p == ColorGrade.Preset.NONE) View.INVISIBLE else View.VISIBLE
+                markFilter()
+                recomputeGrade()
             }
-            binding.filterChips.addView(chip)
-            if (preset == ColorGrade.Preset.NONE) chip.isChecked = true
+            binding.filterRow.addView(tile)
+            filterTiles += p to tile
+        }
+        markFilter()
+        binding.intensityValue.text = "100%"
+        binding.intensitySlider.addOnChangeListener { _, value, fromUser ->
+            binding.intensityValue.text = "${value.roundToInt()}%"
+            if (!fromUser) return@addOnChangeListener
+            intensity = value / 100f
+            recomputeGrade()
+        }
+        // Thumbnails: the source's first frame through each filter (CPU copy
+        // of the shader, so they match the preview).
+        Thread {
+            val frame = try {
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(this, sourceUri)
+                    r.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } finally { r.release() }
+            } catch (e: Exception) { null } ?: return@Thread
+            val small = android.graphics.Bitmap.createScaledBitmap(
+                frame, size, (size.toLong() * frame.height / frame.width).toInt().coerceAtLeast(1), true)
+            val thumbs = ColorGrade.Preset.values().map { it.grade.applyTo(small) }
+            val bg = android.graphics.Bitmap.createScaledBitmap(frame, 64, (64L * frame.height / frame.width).toInt().coerceAtLeast(1), true)
+            handler.post {
+                if (isDestroyed) return@post
+                filterTiles.forEachIndexed { i, (_, tile) ->
+                    tile.findViewById<android.widget.ImageView>(R.id.filterThumb).setImageBitmap(thumbs[i])
+                }
+                setEditorBackground(bg)
+            }
+        }.start()
+    }
+
+    private fun setEditorBackground(bmp: android.graphics.Bitmap) {
+        binding.editorBg.setImageBitmap(bmp)
+        if (Build.VERSION.SDK_INT >= 31) {
+            binding.editorBg.setRenderEffect(
+                android.graphics.RenderEffect.createBlurEffect(70f, 70f, android.graphics.Shader.TileMode.CLAMP))
+        }
+    }
+
+    private fun markFilter() {
+        for ((p, tile) in filterTiles) {
+            tile.findViewById<View>(R.id.filterRing).visibility = if (p == preset) View.VISIBLE else View.INVISIBLE
         }
     }
 
@@ -412,17 +485,17 @@ class EditorActivity : AppCompatActivity() {
         binding.adjustSlider.addOnChangeListener { _, value, fromUser ->
             binding.adjustValueText.text = value.roundToInt().toString()
             if (!fromUser) return@addOnChangeListener
-            grade = grade.with(selectedAdjustment, value / 100f)
-            requestRender()
+            offsets = offsets.with(selectedAdjustment, value / 100f)
+            recomputeGrade()
         }
         binding.resetAdjustButton.setOnClickListener {
-            grade = ColorGrade()
-            for (i in 0 until binding.filterChips.childCount) {
-                val c = binding.filterChips.getChildAt(i) as Chip
-                if (c.tag == ColorGrade.Preset.NONE) c.isChecked = true
-            }
+            preset = ColorGrade.Preset.NONE
+            intensity = 1f
+            offsets = ColorGrade()
+            binding.intensityRow.visibility = View.INVISIBLE
+            markFilter()
             updateAdjustSlider()
-            requestRender()
+            recomputeGrade()
         }
         updateAdjustSlider()
     }
@@ -433,7 +506,7 @@ class EditorActivity : AppCompatActivity() {
         val slider = binding.adjustSlider
         slider.valueFrom = if (adj.min < 0f) -100f else 0f
         slider.valueTo = 100f
-        slider.value = (grade.get(adj) * 100f).roundToInt().toFloat().coerceIn(slider.valueFrom, slider.valueTo)
+        slider.value = (offsets.get(adj) * 100f).roundToInt().toFloat().coerceIn(slider.valueFrom, slider.valueTo)
         binding.adjustValueText.text = slider.value.roundToInt().toString()
     }
 
@@ -589,6 +662,8 @@ class EditorActivity : AppCompatActivity() {
             createdAt = System.currentTimeMillis(),
             durationMs = trimEndMs - trimStartMs,
             isGif = false,
+            edited = fromItem,
+            lookName = lookName(),
         )
         outputItem = item
 
@@ -623,7 +698,8 @@ class EditorActivity : AppCompatActivity() {
                 Library.setActive(this@EditorActivity, item)
                 handler.post {
                     DiagLog.log("editor: export done, ${item.mediaFile(this@EditorActivity).length() / 1024} KB")
-                    Toast.makeText(this@EditorActivity, R.string.saved_to_gallery, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@EditorActivity,
+                        if (fromItem) R.string.saved_as_copy else R.string.saved_to_gallery, Toast.LENGTH_SHORT).show()
                     setResult(RESULT_OK)
                     finish()
                 }
@@ -655,7 +731,8 @@ class EditorActivity : AppCompatActivity() {
         binding.tabGroup.isEnabled = !exporting
         binding.adjustSlider.isEnabled = !exporting
         binding.resetAdjustButton.isEnabled = !exporting
-        for (g in listOf(binding.filterChips, binding.adjustChips)) {
+        binding.intensitySlider.isEnabled = !exporting
+        for (g in listOf(binding.filterRow, binding.adjustChips)) {
             for (i in 0 until g.childCount) g.getChildAt(i).isEnabled = !exporting
         }
         binding.cropFrame.isEnabled = !exporting
@@ -679,6 +756,8 @@ class EditorActivity : AppCompatActivity() {
     }
 
     companion object {
+        /** Intent extra: the source is a gallery item; the result is saved as a new copy. */
+        const val EXTRA_FROM_ITEM = "from_item"
         private const val TAG = "EditorActivity"
         private const val MAX_ZOOM = 5f
         private const val MAX_WIDTH = 1080

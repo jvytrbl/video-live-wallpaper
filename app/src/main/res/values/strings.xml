@@ -12,8 +12,8 @@
     <string name="speed_label">Playback speed</string>
     <string name="speed_default_display">1.0x</string>
     <string name="crop_label">Crop mode</string>
-    <string name="crop_fill">Fill (crop edges)</string>
-    <string name="crop_fit">Fit (show all, may letterbox)</string>
+    <string name="crop_fill">Fill (crop)</string>
+    <string name="crop_fit">Fit (whole video)</string>
     <string name="gif_preview_description">Preview of the selected GIF</string>
     <string name="error_gif_unusable">That GIF couldn\'t be loaded. It may be damaged or too large.</string>
     <string name="version_format">v%1$s</string>
@@ -57,4 +57,36 @@
     <string name="saved_to_gallery">Saved to gallery</string>
     <string name="error_video_unreadable">That video couldn\'t be opened.</string>
     <string name="error_export_failed">Couldn\'t save the video (%1$s)</string>
+    <!-- Home (glass) -->
+    <string name="settings">Settings</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_speed">Speed</string>
+    <string name="action_speed_format">Speed %1$s</string>
+    <string name="action_apply">Apply</string>
+    <string name="action_applied">Applied</string>
+    <string name="your_wallpapers">Your wallpapers</string>
+    <string name="count_format">%1$d saved</string>
+    <string name="auto_change_label">Auto-change wallpaper</string>
+    <string name="live_on">Live on your phone</string>
+    <string name="live_off">Not your wallpaper yet</string>
+    <string name="already_applied">LivePaper is already your wallpaper</string>
+    <string name="add">Add</string>
+    <string name="add_wallpaper">Add video or GIF</string>
+    <string name="more_options">More options</string>
+    <string name="badge_edited">Edited</string>
+    <string name="speed_note">Applies to the wallpaper right away.</string>
+    <string name="crop_label_settings">Crop mode (for wallpapers added before the editor)</string>
+    <string name="share_log">Share diagnostic log</string>
+    <string name="about_format">LivePaper v%1$s · offline, no tracking</string>
+    <string name="use_as_wallpaper">Use as wallpaper</string>
+    <string name="edit_keep_original">Edit (keeps this original)</string>
+    <string name="item_current">Current wallpaper</string>
+    <string name="item_not_current">Tap Use to make it current</string>
+    <string name="item_title_edited">Edited copy · %1$s</string>
+    <string name="item_title_plain">Wallpaper</string>
+    <string name="item_title_gif">GIF wallpaper</string>
+    <string name="gif_not_editable">GIFs can\'t be edited yet</string>
+    <string name="add_first">Add a video first</string>
+    <string name="saved_as_copy">Saved as a new wallpaper · original kept</string>
+    <string name="intensity">Intensity</string>
 </resources>

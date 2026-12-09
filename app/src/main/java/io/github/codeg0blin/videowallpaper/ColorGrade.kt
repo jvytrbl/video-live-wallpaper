@@ -67,6 +67,65 @@ data class ColorGrade(
         }
     }
 
+    /** Every value multiplied by [f] (filter intensity: 0 = off, 1 = full). */
+    fun scaled(f: Float): ColorGrade = ColorGrade(
+        exposure * f, brightness * f, contrast * f, shadows * f, highlights * f,
+        saturation * f, warmth * f, tint * f, vignette * f, fade * f,
+    )
+
+    /** Adds two looks (a filter plus the user's slider tweaks), kept in range. */
+    operator fun plus(o: ColorGrade): ColorGrade {
+        var r = ColorGrade()
+        for (a in Adjustment.values()) r = r.with(a, get(a) + o.get(a))
+        return r
+    }
+
+    /**
+     * CPU copy of [GLSL] for small previews (filter thumbnails). Mirrors the
+     * shader line by line so thumbnails match the real result. Takes and
+     * returns gamma-encoded RGB in 0..1; px/py is the position in the frame.
+     */
+    fun apply(rgb: FloatArray, px: Float, py: Float) {
+        var r = rgb[0]; var g = rgb[1]; var b = rgb[2]
+        val e = Math.pow(2.0, exposure * 1.5).toFloat()
+        r *= e; g *= e; b *= e
+        r += brightness * 0.25f; g += brightness * 0.25f; b += brightness * 0.25f
+        val k = 1f + contrast * 0.8f
+        r = (r - 0.5f) * k + 0.5f; g = (g - 0.5f) * k + 0.5f; b = (b - 0.5f) * k + 0.5f
+        var l = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
+        val sh = shadows * 0.3f * (1f - smooth(0f, 0.55f, l))
+        val hi = highlights * 0.3f * smooth(0.45f, 1f, l)
+        r += sh + hi; g += sh + hi; b += sh + hi
+        r += warmth * 0.08f + tint * 0.03f; g += -tint * 0.06f; b += -warmth * 0.08f + tint * 0.03f
+        l = 0.2126f * r + 0.7152f * g + 0.0722f * b
+        val s = 1f + saturation
+        r = l + (r - l) * s; g = l + (g - l) * s; b = l + (b - l) * s
+        r += (r * 0.82f + 0.13f - r) * fade; g += (g * 0.82f + 0.13f - g) * fade; b += (b * 0.82f + 0.13f - b) * fade
+        val dx = px - 0.5f; val dy = py - 0.5f
+        val v = 1f - vignette * 0.9f * smooth(0.3f, 0.75f, Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat())
+        rgb[0] = (r * v).coerceIn(0f, 1f); rgb[1] = (g * v).coerceIn(0f, 1f); rgb[2] = (b * v).coerceIn(0f, 1f)
+    }
+
+    private fun smooth(e0: Float, e1: Float, x: Float): Float {
+        val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /** Applies this look to a copy of a (small) bitmap. */
+    fun applyTo(src: android.graphics.Bitmap): android.graphics.Bitmap {
+        val w = src.width; val h = src.height
+        val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+        val c = FloatArray(3)
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x; val p = px[i]
+            c[0] = ((p shr 16) and 0xff) / 255f; c[1] = ((p shr 8) and 0xff) / 255f; c[2] = (p and 0xff) / 255f
+            apply(c, (x + 0.5f) / w, (y + 0.5f) / h)
+            px[i] = (0xff shl 24) or ((c[0] * 255f + 0.5f).toInt() shl 16) or ((c[1] * 255f + 0.5f).toInt() shl 8) or (c[2] * 255f + 0.5f).toInt()
+        }
+        return android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    }
+
     /** Uniform values in the order of [UNIFORM_NAMES]. */
     fun uniformValues(): FloatArray = floatArrayOf(
         exposure, brightness, contrast, shadows, highlights,
