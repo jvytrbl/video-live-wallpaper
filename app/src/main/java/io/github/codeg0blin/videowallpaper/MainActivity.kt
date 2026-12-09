@@ -88,7 +88,7 @@ class MainActivity : AppCompatActivity() {
         // Hidden diagnostics: long-press the title to share the wallpaper's
         // event log (so problems can be reported from the phone alone).
         binding.titleText.setOnLongClickListener {
-            val text = "Video Live Wallpaper ${appVersionName()} diagnostic log\n" +
+            val text = "LivePaper ${appVersionName()} diagnostic log\n" +
                     "Android ${android.os.Build.VERSION.RELEASE}, ${android.os.Build.MODEL}\n\n" +
                     DiagLog.dump(this)
             val send = Intent(Intent.ACTION_SEND).apply {

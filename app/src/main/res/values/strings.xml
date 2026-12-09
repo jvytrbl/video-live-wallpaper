@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Video Live Wallpaper</string>
+    <string name="app_name">LivePaper</string>
     <string name="wallpaper_description">Plays your chosen video or GIF as a live wallpaper</string>
-    <string name="title">Video Live Wallpaper</string>
+    <string name="title">LivePaper</string>
     <string name="subtitle">Add a video or GIF, trim and position it, and set it as your wallpaper. Applies to home and lock screen.</string>
     <string name="pick_video">Add Video or GIF</string>
     <string name="no_video_selected">No video or GIF selected</string>
