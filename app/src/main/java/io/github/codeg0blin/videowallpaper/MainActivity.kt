@@ -134,6 +134,23 @@ class MainActivity : AppCompatActivity() {
         binding.titleText.setOnLongClickListener { shareDiagnosticLog(); true }
         binding.countText.setOnClickListener { showSortSheet() }
         Combiner.cleanUp(this)
+        CrashReports.pending(this)?.let { showCrashPrompt(it) }
+    }
+
+    /** After a crash: offer to share the saved report (never sent automatically). */
+    private fun showCrashPrompt(report: String) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.crash_title)
+            .setMessage(R.string.crash_message)
+            .setPositiveButton(R.string.crash_share) { _, _ ->
+                CrashReports.clear(this)
+                val text = report + "\n\n--- Recent log ---\n" + DiagLog.dump(this)
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                startActivity(Intent.createChooser(send, getString(R.string.crash_share)))
+            }
+            .setNegativeButton(R.string.crash_dismiss) { _, _ -> CrashReports.clear(this) }
+            .setCancelable(false)
+            .show()
     }
 
     override fun onResume() {

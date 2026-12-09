@@ -1,27 +1,79 @@
 name: Build and release APK
 
-# Builds a signed APK every time code lands on main and publishes it as a
-# GitHub Release. Obtainium on the phone watches these releases.
+# - Every push to main: security scan, then build, test, sign and publish a
+#   GitHub Release (Obtainium picks it up).
+# - Pull requests (e.g. Dependabot updates): scan + build + test, no release.
+# - Weekly: scan only, so newly discovered vulnerabilities in existing
+#   libraries are reported even when nothing changes.
+#
+# Every action is pinned to an exact commit (the tag in the comment is for
+# humans and Dependabot), so a moved or hijacked tag can't change what runs.
 on:
   push:
     branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:
-  contents: write  # needed to create the release
+  contents: read
 
 jobs:
-  release:
+  security-scan:
+    name: Dependency vulnerability scan (OSV)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      # Also validates the Gradle wrapper jar's checksum.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: List every resolved library (gradle.lockfile)
+        run: ./gradlew --no-daemon :app:dependencies -PosvLock --write-locks -q
+
+      - name: Scan with OSV-Scanner
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --lockfile=app/gradle.lockfile
+
+  build-check:
+    name: Build and test (pull requests)
+    if: github.event_name == 'pull_request'
+    needs: security-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Build and test
+        run: ./gradlew --no-daemon test assembleDebug lintDebug
+
+  release:
+    name: Build, sign and release
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: security-scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # needed to create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
       - name: Restore signing key
         env:
@@ -37,11 +89,15 @@ jobs:
       - name: Build and test
         run: ./gradlew --no-daemon test assembleRelease
 
+      - name: Remove signing key from the runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk "LivePaper-1.5.${{ github.run_number }}.apk"
 
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: v1.5.${{ github.run_number }}
           name: LivePaper 1.5.${{ github.run_number }}

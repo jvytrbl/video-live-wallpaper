@@ -1,0 +1,20 @@
+# Weekly suggestions for safe updates, as pull requests. Each PR is built,
+# tested and security-scanned by the workflow before you decide to merge.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      androidx:
+        patterns: ["androidx.*", "com.google.android.material:*"]

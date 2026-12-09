@@ -28,3 +28,6 @@ fdroiddata/
 *.keystore
 *.jks
 KEYSTORE_BASE64.txt
+
+# Generated in CI for the security scan only
+app/gradle.lockfile

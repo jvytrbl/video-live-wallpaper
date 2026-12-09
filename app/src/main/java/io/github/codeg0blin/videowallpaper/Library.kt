@@ -206,9 +206,31 @@ object Library {
     private fun prefs(context: Context): SharedPreferences =
         PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
 
+    /**
+     * Reads the gallery index, repairing it if needed: if the index file is
+     * missing or damaged (e.g. the phone lost power mid-save), the backup
+     * copy from the previous save is used; if that's gone too, the gallery
+     * is rebuilt from the video/GIF files themselves, so wallpapers are
+     * never "lost" just because the list of them was.
+     */
     private fun readIndex(context: Context): List<LibraryItem> {
-        val f = File(dir(context), INDEX_FILE)
-        if (!f.exists()) return emptyList()
+        val dir = dir(context)
+        val f = File(dir, INDEX_FILE)
+        parseIndex(f)?.let { return it }
+        val bak = File(dir, "$INDEX_FILE.bak")
+        val restored = parseIndex(bak)
+        val repaired = restored ?: rebuildFromFiles(dir, System.currentTimeMillis())
+        if (repaired.isNotEmpty() || f.exists()) {
+            DiagLog.log("gallery index ${if (f.exists()) "damaged" else "missing"} — " +
+                    "${if (restored != null) "restored from backup" else "rebuilt from files"} (${repaired.size} items)")
+            writeIndex(context, repaired, keepBackup = false)
+        }
+        return repaired
+    }
+
+    /** Parsed index, or null if the file is missing or unreadable. */
+    private fun parseIndex(f: File): List<LibraryItem>? {
+        if (!f.exists()) return null
         return try {
             val arr = JSONArray(f.readText())
             (0 until arr.length()).map { i ->
@@ -224,12 +246,26 @@ object Library {
                 )
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Library index unreadable", e)
-            emptyList()
+            Log.e(TAG, "Library index unreadable: ${f.name}", e)
+            null
         }
     }
 
-    private fun writeIndex(context: Context, items: List<LibraryItem>) {
+    private val MEDIA_FILE = Regex("([A-Za-z0-9_-]{1,64})\\.(mp4|gif)")
+
+    /**
+     * Last-resort recovery: one item per media file in [dir]. Skips empty
+     * files and ones changed in the last minute (possibly an export that was
+     * interrupted). Names, looks and "edited" marks can't be recovered.
+     */
+    internal fun rebuildFromFiles(dir: File, now: Long): List<LibraryItem> =
+        dir.listFiles()?.mapNotNull { file ->
+            val m = MEDIA_FILE.matchEntire(file.name) ?: return@mapNotNull null
+            if (file.length() == 0L || now - file.lastModified() < 60_000L) return@mapNotNull null
+            LibraryItem(m.groupValues[1], file.lastModified(), 0L, isGif = m.groupValues[2] == "gif")
+        }?.sortedByDescending { it.createdAt } ?: emptyList()
+
+    private fun writeIndex(context: Context, items: List<LibraryItem>, keepBackup: Boolean = true) {
         val arr = JSONArray()
         items.forEach {
             arr.put(JSONObject().apply {
@@ -246,6 +282,10 @@ object Library {
         // leave a half-written (unreadable) index behind.
         val f = File(dir(context), INDEX_FILE)
         val tmp = File(dir(context), "$INDEX_FILE.tmp")
+        // Keep the previous good index as a backup for self-repair.
+        if (keepBackup && f.exists()) {
+            try { f.copyTo(File(dir(context), "$INDEX_FILE.bak"), overwrite = true) } catch (_: Exception) {}
+        }
         tmp.writeText(arr.toString())
         if (!tmp.renameTo(f)) {
             f.writeText(arr.toString())

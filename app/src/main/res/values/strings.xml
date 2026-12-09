@@ -174,4 +174,9 @@
     <string name="picker_hint_both">Tap “Set wallpaper”, then choose “Home and lock screens”</string>
     <string name="lock_needs_14">A separate lock-screen video needs Android 14 or newer</string>
     <string name="item_not_applied">Not applied · tap Apply to use it</string>
+    <!-- Crash recovery -->
+    <string name="crash_title">LivePaper closed unexpectedly</string>
+    <string name="crash_message">Sorry about that. A crash report was saved on your phone. Share it so the problem can be fixed? It only contains technical details — no videos or personal info.</string>
+    <string name="crash_share">Share report</string>
+    <string name="crash_dismiss">Dismiss</string>
 </resources>

@@ -65,6 +65,13 @@ android {
    }
 }
 
+// Used only by the CI security scan: `-PosvLock --write-locks` writes
+// app/gradle.lockfile (every resolved library + version) for OSV-Scanner.
+// Normal builds don't lock anything.
+if (project.hasProperty("osvLock")) {
+    dependencyLocking { lockAllConfigurations() }
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")

@@ -2,10 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Needed to read the video file the user picks, persisted across reboots -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <!-- No permissions needed: videos are picked with the system file picker
+         (which grants access to just that file) and copied into the app.
+         Media3 declares network-state access for streaming; LivePaper never
+         uses the network, so it is removed. -->
+    <uses-permission
+        android:name="android.permission.ACCESS_NETWORK_STATE"
+        tools:node="remove" />
 
     <queries>
         <intent>
@@ -14,6 +17,7 @@
     </queries>
 
     <application
+        android:name="io.github.codeg0blin.videowallpaper.LivePaperApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
