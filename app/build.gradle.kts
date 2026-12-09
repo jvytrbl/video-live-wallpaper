@@ -11,12 +11,37 @@ android {
         applicationId = "io.github.codeg0blin.videowallpaper"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.4.0-gallery"
+        // CI builds number themselves from the GitHub Actions run, so every
+        // published release is newer than the last (Android only installs
+        // an update over an app if its versionCode is higher).
+        val ciRun = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        versionCode = if (ciRun != null) 100 + ciRun else 14
+        versionName = if (ciRun != null) "1.4.$ciRun" else "1.4.0-local"
+    }
+
+    // Release signing key. In GitHub Actions it comes from the
+    // KEYSTORE_BASE64 secret (decoded to SIGNING_KEYSTORE_PATH). Every
+    // version must be signed with the SAME key, or Android refuses to
+    // install it as an update. Locally, falls back to the debug key.
+    signingConfigs {
+        create("release") {
+            val ks = System.getenv("SIGNING_KEYSTORE_PATH")
+            if (ks != null) {
+                storeFile = file(ks)
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD") ?: "android"
+            }
+        }
     }
 
     buildTypes {
         release {
+            signingConfig = if (System.getenv("SIGNING_KEYSTORE_PATH") != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

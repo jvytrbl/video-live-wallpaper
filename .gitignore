@@ -23,3 +23,8 @@ keystore.properties
 *.log
 /app/release/
 fdroiddata/
+
+# Signing keys must never be committed
+*.keystore
+*.jks
+KEYSTORE_BASE64.txt
