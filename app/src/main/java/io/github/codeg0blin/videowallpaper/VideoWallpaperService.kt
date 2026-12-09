@@ -8,10 +8,12 @@ import android.content.SharedPreferences
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.app.WallpaperManager
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.SurfaceHolder
@@ -113,6 +115,91 @@ class VideoWallpaperService : WallpaperService() {
 
         // Auto-change: re-checks while the wallpaper stays visible for a
         // long time (the main check happens each time it becomes visible).
+        // --- Smooth loop -------------------------------------------------
+        private var clipDurationMs = 0
+
+        private fun smoothLoopActive(): Boolean =
+            prefs?.getBoolean(PREF_SMOOTH_LOOP, false) == true && !unlockMode() && gifPlayer == null
+
+        /**
+         * Drives the renderer's blend into the first frame over the last
+         * part of each loop. Polls the position only near the end; sleeps
+         * the rest of the time.
+         */
+        private val loopTicker = object : Runnable {
+            override fun run() {
+                mainHandler.removeCallbacks(this)
+                val p = mediaPlayer
+                val r = renderer
+                if (!visible || p == null || !playerPrepared || r == null || !smoothLoopActive()) {
+                    r?.loopFade = 0f
+                    return
+                }
+                val dur = clipDurationMs
+                if (dur < 800) return // too short to blend meaningfully
+                val pos = try { p.currentPosition } catch (e: IllegalStateException) { return }
+                val window = minOf(500, dur / 4)
+                val remaining = dur - pos
+                if (remaining < window) {
+                    val t = (1f - remaining.toFloat() / window).coerceIn(0f, 1f)
+                    r.loopFade = t * t * (3f - 2f * t)
+                    mainHandler.postDelayed(this, 16)
+                } else {
+                    r.loopFade = 0f
+                    val speed = (prefs?.getFloat(PREF_PLAYBACK_SPEED, DEFAULT_SPEED) ?: DEFAULT_SPEED).coerceAtLeast(0.25f)
+                    val sleep = ((remaining - window - 60) / speed).toLong().coerceIn(16L, 1000L)
+                    mainHandler.postDelayed(this, sleep)
+                }
+            }
+        }
+
+        // --- Double-tap -------------------------------------------------
+        private var lastTapAt = 0L
+        private var lastTapX = 0
+        private var lastTapY = 0
+
+        override fun onCommand(action: String?, x: Int, y: Int, z: Int, extras: Bundle?, resultRequested: Boolean): Bundle? {
+            if (action == WallpaperManager.COMMAND_TAP && !isPreview) onTap(x, y)
+            return super.onCommand(action, x, y, z, extras, resultRequested)
+        }
+
+        private fun onTap(x: Int, y: Int) {
+            val mode = prefs?.getString(PREF_DOUBLE_TAP, TAP_OFF) ?: TAP_OFF
+            if (mode == TAP_OFF) return
+            val now = SystemClock.uptimeMillis()
+            val slop = (100 * resources.displayMetrics.density).toInt()
+            if (now - lastTapAt < 400 && Math.abs(x - lastTapX) < slop && Math.abs(y - lastTapY) < slop) {
+                lastTapAt = 0L
+                DiagLog.log("double-tap: $mode")
+                when (mode) {
+                    TAP_NEXT -> Library.nextAfterActive(this@VideoWallpaperService)
+                        ?.let { Library.setActive(this@VideoWallpaperService, it) }
+                    TAP_REPLAY -> replayClip()
+                }
+            } else {
+                lastTapAt = now
+                lastTapX = x
+                lastTapY = y
+            }
+        }
+
+        private fun replayClip() {
+            if (unlockMode()) {
+                lastPlayOnceAt = 0L
+                playOnce("double-tap")
+                return
+            }
+            val p = mediaPlayer ?: return
+            if (!playerPrepared) return
+            try {
+                p.seekTo(0)
+                if (!weBelieveStarted && visible) {
+                    p.start()
+                    weBelieveStarted = true
+                }
+            } catch (e: IllegalStateException) { }
+        }
+
         private val rotationRunnable = Runnable {
             if (visible) {
                 if (!maybeRotate()) scheduleRotationCheck()
@@ -469,7 +556,12 @@ class VideoWallpaperService : WallpaperService() {
             // applySpeed keeps state transitions to one guarded path.
             val speed = prefs?.getFloat(PREF_PLAYBACK_SPEED, DEFAULT_SPEED) ?: DEFAULT_SPEED
             applySpeed(player, speed)
-            if (isVisible) startWatchdog()
+            if (isVisible) {
+                startWatchdog()
+                loopTicker.run()
+            } else {
+                mainHandler.removeCallbacks(loopTicker)
+            }
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -557,7 +649,7 @@ class VideoWallpaperService : WallpaperService() {
                         }
                     }
                 }
-                PREF_PLAY_MODE -> {
+                PREF_PLAY_MODE, PREF_SMOOTH_LOOP -> {
                     preparePlayer(holder)
                 }
                 PREF_ROTATE_HOURS -> {
@@ -640,6 +732,8 @@ class VideoWallpaperService : WallpaperService() {
                     player.setSurface(holder.surface)
                 }
                 val playOnceMode = unlockMode()
+                renderer?.dropLoopFrame()
+                renderer?.loopFade = 0f
                 player.isLooping = !playOnceMode
                 if (playOnceMode) {
                     // Finished: MediaPlayer holds the last frame on screen.
@@ -662,6 +756,9 @@ class VideoWallpaperService : WallpaperService() {
                         knownVideoHeight = it.videoHeight
                     }
                     DiagLog.log("player prepared ${it.videoWidth}x${it.videoHeight} (visible=$visible)")
+                    clipDurationMs = try { it.duration } catch (e: IllegalStateException) { 0 }
+                    // Smooth loop: the first frame drawn is the clip's start; keep a copy.
+                    if (smoothLoopActive()) renderer?.captureNextFrame = true
                     // Note: consecutiveErrorRetries is reset by the watchdog
                     // once frames actually flow, not here — a file that
                     // prepares fine but errors on every frame must still
@@ -672,7 +769,10 @@ class VideoWallpaperService : WallpaperService() {
                         if (visible) playOnce("prepared") else pendingPlay = true
                     } else {
                         applySpeed(it, speed)
-                        if (visible) startWatchdog()
+                        if (visible) {
+                            startWatchdog()
+                            loopTicker.run()
+                        }
                     }
                     startDrawLoopIfVisible()
                 }
@@ -876,6 +976,8 @@ class VideoWallpaperService : WallpaperService() {
         }
 
         private fun releasePlayer() {
+            mainHandler.removeCallbacks(loopTicker)
+            renderer?.loopFade = 0f
             // Invalidate any GIF load still in flight, and stop/discard the
             // active GIF player on the render thread that owns it. If there
             // is no render thread any more, nothing else can be using it.
@@ -924,6 +1026,13 @@ class VideoWallpaperService : WallpaperService() {
         const val PREF_PLAY_MODE = "play_mode"
         const val MODE_LOOP = "loop"
         const val MODE_UNLOCK = "unlock"
+        /** Boolean: blend the end of each loop into its first frame. */
+        const val PREF_SMOOTH_LOOP = "smooth_loop"
+        /** [TAP_OFF], [TAP_NEXT] or [TAP_REPLAY]. */
+        const val PREF_DOUBLE_TAP = "double_tap"
+        const val TAP_OFF = "off"
+        const val TAP_NEXT = "next"
+        const val TAP_REPLAY = "replay"
         const val DEFAULT_SPEED = 1.0f
         const val DEFAULT_SCALING_MODE = MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
     }

@@ -437,7 +437,109 @@ class VideoFrameRenderer {
         GLES20.glDisableVertexAttribArray(positionHandle)
         GLES20.glDisableVertexAttribArray(texCoordHandle)
 
+        loopBlend(viewportWidth, viewportHeight)
         swap()
+    }
+
+    // --- Smooth loop ------------------------------------------------------
+    // The clip's first frame, as drawn on screen, is copied into a texture.
+    // Near the end of each loop it is blended over the video with a rising
+    // alpha, so when the player jumps back to the start the picture is
+    // already showing that frame: the loop point no longer "jumps".
+
+    /** Set to copy the next drawn frame (the clip's first) for blending. */
+    @Volatile var captureNextFrame = false
+
+    /** 0 = video only, 1 = fully showing the captured first frame. */
+    @Volatile var loopFade = 0f
+
+    @Volatile var hasLoopFrame = false
+        private set
+
+    private var loopTex = 0
+    private var loopTexW = 0
+    private var loopTexH = 0
+    private var blendProgram = 0
+    private var blendPosHandle = -1
+    private var blendTexHandle = -1
+    private var blendAlphaHandle = -1
+    private val blendQuad: java.nio.FloatBuffer = java.nio.ByteBuffer.allocateDirect(8 * 4)
+        .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
+        .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
+
+    fun dropLoopFrame() {
+        hasLoopFrame = false
+        loopTexW = 0
+        loopTexH = 0
+    }
+
+    private fun loopBlend(w: Int, h: Int) {
+        if (hasLoopFrame && (w != loopTexW || h != loopTexH)) dropLoopFrame() // resized: stale
+        if (captureNextFrame) {
+            captureNextFrame = false
+            if (loopTex == 0) {
+                val t = IntArray(1)
+                GLES20.glGenTextures(1, t, 0)
+                loopTex = t[0]
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, loopTex)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            }
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, loopTex)
+            // Copies what was just drawn (before swap) from the window surface.
+            GLES20.glCopyTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGB, 0, 0, w, h, 0)
+            if (GLES20.glGetError() == GLES20.GL_NO_ERROR) {
+                loopTexW = w
+                loopTexH = h
+                hasLoopFrame = true
+            }
+            return
+        }
+        val a = loopFade
+        if (!hasLoopFrame || a <= 0.001f) return
+        if (blendProgram == 0 && !createBlendProgram()) return
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glUseProgram(blendProgram)
+        blendQuad.position(0)
+        GLES20.glVertexAttribPointer(blendPosHandle, 2, GLES20.GL_FLOAT, false, 0, blendQuad)
+        GLES20.glEnableVertexAttribArray(blendPosHandle)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, loopTex)
+        GLES20.glUniform1i(blendTexHandle, 0)
+        GLES20.glUniform1f(blendAlphaHandle, a.coerceIn(0f, 1f))
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(blendPosHandle)
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    private fun createBlendProgram(): Boolean {
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, BLEND_VERTEX_SHADER_SRC)
+        if (vs == 0) return false
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, BLEND_FRAGMENT_SHADER_SRC)
+        if (fs == 0) {
+            GLES20.glDeleteShader(vs)
+            return false
+        }
+        val program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vs)
+        GLES20.glAttachShader(program, fs)
+        GLES20.glLinkProgram(program)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] == 0) {
+            GLES20.glDeleteProgram(program)
+            return false
+        }
+        blendProgram = program
+        blendPosHandle = GLES20.glGetAttribLocation(program, "aPosition")
+        blendTexHandle = GLES20.glGetUniformLocation(program, "uTexture")
+        blendAlphaHandle = GLES20.glGetUniformLocation(program, "uAlpha")
+        return true
     }
 
     /**
@@ -810,6 +912,15 @@ class VideoFrameRenderer {
             GLES20.glDeleteProgram(editorProgram)
             editorProgram = 0
         }
+        if (blendProgram != 0) {
+            GLES20.glDeleteProgram(blendProgram)
+            blendProgram = 0
+        }
+        if (loopTex != 0) {
+            GLES20.glDeleteTextures(1, intArrayOf(loopTex), 0)
+            loopTex = 0
+        }
+        dropLoopFrame()
         releaseGifTexture()
         if (gifProgram != 0) {
             GLES20.glDeleteProgram(gifProgram)
@@ -937,6 +1048,28 @@ class VideoFrameRenderer {
             void main() {
                 vec4 s = texture2D(uTexture, vTexCoord);
                 gl_FragColor = vec4(grade(s.rgb, vPos), 1.0);
+            }
+        """
+
+        // Smooth loop: the captured first frame, drawn over the video with alpha.
+        // glCopyTexImage2D keeps the framebuffer's bottom-left origin, so the
+        // quad maps position straight to texture coordinates.
+        private const val BLEND_VERTEX_SHADER_SRC = """
+            attribute vec2 aPosition;
+            varying vec2 vTexCoord;
+            void main() {
+                gl_Position = vec4(aPosition, 0.0, 1.0);
+                vTexCoord = aPosition * 0.5 + 0.5;
+            }
+        """
+
+        private const val BLEND_FRAGMENT_SHADER_SRC = """
+            precision mediump float;
+            varying vec2 vTexCoord;
+            uniform sampler2D uTexture;
+            uniform float uAlpha;
+            void main() {
+                gl_FragColor = vec4(texture2D(uTexture, vTexCoord).rgb, uAlpha);
             }
         """
 

@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/bg_glass_strong"
+    android:background="@drawable/bg_glass_strong">
+
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
     android:orientation="vertical"
     android:paddingStart="20dp"
     android:paddingTop="10dp"
@@ -45,8 +49,57 @@
 
     <TextView
         style="@style/SheetNote"
-        android:layout_marginBottom="14dp"
+        android:layout_marginBottom="10dp"
         android:text="@string/mode_unlock_note" />
+
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/smoothLoopSwitch"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:text="@string/smooth_loop"
+        android:textColor="@color/text_primary"
+        android:textSize="14sp" />
+
+    <TextView
+        style="@style/SheetNote"
+        android:layout_marginTop="0dp"
+        android:layout_marginBottom="14dp"
+        android:text="@string/smooth_loop_note" />
+
+    <TextView
+        style="@style/SheetNote"
+        android:layout_marginTop="0dp"
+        android:layout_marginBottom="8dp"
+        android:text="@string/double_tap_label" />
+
+    <com.google.android.material.button.MaterialButtonToggleGroup
+        android:id="@+id/doubleTapGroup"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:selectionRequired="true"
+        app:singleSelection="true">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tapOffButton"
+            style="@style/GlassToggle"
+            android:text="@string/tap_off" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tapNextButton"
+            style="@style/GlassToggle"
+            android:text="@string/tap_next" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tapReplayButton"
+            style="@style/GlassToggle"
+            android:text="@string/tap_replay" />
+    </com.google.android.material.button.MaterialButtonToggleGroup>
+
+    <TextView
+        style="@style/SheetNote"
+        android:layout_marginBottom="14dp"
+        android:text="@string/double_tap_note" />
 
     <TextView
         style="@style/SheetNote"
@@ -73,6 +126,17 @@
     </com.google.android.material.button.MaterialButtonToggleGroup>
 
     <TextView
+        android:id="@+id/backupRow"
+        style="@style/SheetRow"
+        android:layout_marginTop="14dp"
+        android:text="@string/backup_gallery" />
+
+    <TextView
+        android:id="@+id/restoreRow"
+        style="@style/SheetRow"
+        android:text="@string/restore_backup" />
+
+    <TextView
         android:id="@+id/shareLogRow"
         style="@style/SheetRow"
         android:layout_marginTop="14dp"
@@ -86,3 +150,4 @@
         android:id="@+id/aboutText"
         style="@style/SheetNote" />
 </LinearLayout>
+</androidx.core.widget.NestedScrollView>

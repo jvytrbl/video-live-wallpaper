@@ -80,6 +80,27 @@ class MainActivity : AppCompatActivity() {
             if (uri != null) onPicked(uri)
         }
 
+    private val pickManyLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            when {
+                uris.isEmpty() -> Unit
+                uris.size < 2 -> Toast.makeText(this, R.string.combine_need_two, Toast.LENGTH_SHORT).show()
+                else -> showCombineSheet(uris)
+            }
+        }
+
+    private val backupLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+            if (uri != null) runBackup(uri)
+        }
+
+    private val restoreLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) runRestore(uri)
+        }
+
+    private var combiner: Combiner? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -108,6 +129,7 @@ class MainActivity : AppCompatActivity() {
         binding.applyButton.setOnClickListener { applyWallpaper() }
         binding.autoRow.setOnClickListener { showAutoSheet() }
         binding.titleText.setOnLongClickListener { shareDiagnosticLog(); true }
+        Combiner.cleanUp(this)
     }
 
     override fun onResume() {
@@ -126,6 +148,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         gifPreview.release()
+        combiner?.cancel()
         main.removeCallbacksAndMessages(null)
         io.shutdown()
     }
@@ -499,6 +522,34 @@ class MainActivity : AppCompatActivity() {
                 if (id == R.id.modeUnlockButton) VideoWallpaperService.MODE_UNLOCK else VideoWallpaperService.MODE_LOOP
             ).apply()
         }
+        val smooth = v.findViewById<com.google.android.material.materialswitch.MaterialSwitch>(R.id.smoothLoopSwitch)
+        smooth.isChecked = prefs.getBoolean(VideoWallpaperService.PREF_SMOOTH_LOOP, false)
+        smooth.setOnCheckedChangeListener { _, on ->
+            prefs.edit().putBoolean(VideoWallpaperService.PREF_SMOOTH_LOOP, on).apply()
+        }
+        val tapGroup = v.findViewById<MaterialButtonToggleGroup>(R.id.doubleTapGroup)
+        tapGroup.check(when (prefs.getString(VideoWallpaperService.PREF_DOUBLE_TAP, VideoWallpaperService.TAP_OFF)) {
+            VideoWallpaperService.TAP_NEXT -> R.id.tapNextButton
+            VideoWallpaperService.TAP_REPLAY -> R.id.tapReplayButton
+            else -> R.id.tapOffButton
+        })
+        tapGroup.addOnButtonCheckedListener { _, id, checked ->
+            if (!checked) return@addOnButtonCheckedListener
+            prefs.edit().putString(VideoWallpaperService.PREF_DOUBLE_TAP, when (id) {
+                R.id.tapNextButton -> VideoWallpaperService.TAP_NEXT
+                R.id.tapReplayButton -> VideoWallpaperService.TAP_REPLAY
+                else -> VideoWallpaperService.TAP_OFF
+            }).apply()
+        }
+        v.findViewById<View>(R.id.backupRow).setOnClickListener {
+            d.dismiss()
+            val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+            backupLauncher.launch("LivePaper-backup-$date.zip")
+        }
+        v.findViewById<View>(R.id.restoreRow).setOnClickListener {
+            d.dismiss()
+            restoreLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+        }
         v.findViewById<View>(R.id.shareLogRow).setOnClickListener { d.dismiss(); shareDiagnosticLog() }
         v.findViewById<TextView>(R.id.aboutText).text = getString(R.string.about_format, appVersionName())
     }
@@ -524,6 +575,97 @@ class MainActivity : AppCompatActivity() {
         v.findViewById<View>(R.id.itemDelete).setOnClickListener { d.dismiss(); confirmDelete(item) }
     }
 
+    private fun showAddSheet() = sheet(R.layout.sheet_options) { v, d ->
+        v.findViewById<TextView>(R.id.sheetTitle).setText(R.string.add_sheet_title)
+        val list = v.findViewById<ViewGroup>(R.id.optionList)
+        for ((label, combine) in listOf(R.string.add_single to false, R.string.add_combine to true)) {
+            val row = layoutInflater.inflate(R.layout.sheet_row, list, false) as TextView
+            row.setText(label)
+            row.setOnClickListener {
+                d.dismiss()
+                if (combine) pickManyLauncher.launch(arrayOf("video/*"))
+                else pickLauncher.launch(arrayOf("video/*", "image/gif"))
+            }
+            list.addView(row)
+        }
+    }
+
+    private fun showCombineSheet(uris: List<Uri>) = sheet(R.layout.sheet_combine) { v, d ->
+        v.findViewById<TextView>(R.id.combineTitle).text = getString(R.string.combine_title, uris.size)
+        val group = v.findViewById<MaterialButtonToggleGroup>(R.id.transitionGroup)
+        val bar = v.findViewById<com.google.android.material.progressindicator.LinearProgressIndicator>(R.id.combineProgress)
+        val button = v.findViewById<TextView>(R.id.combineButton)
+        val ticker = object : Runnable {
+            override fun run() {
+                val pct = combiner?.progressPercent() ?: return
+                if (pct >= 0) { bar.isIndeterminate = false; bar.setProgressCompat(pct, true) }
+                main.postDelayed(this, 250)
+            }
+        }
+        button.setOnClickListener {
+            if (combiner != null) return@setOnClickListener
+            val fade = group.checkedButtonId == R.id.transitionFade
+            button.setText(R.string.combining)
+            button.isEnabled = false
+            for (i in 0 until group.childCount) group.getChildAt(i).isEnabled = false
+            bar.visibility = View.VISIBLE
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            val c = Combiner(this)
+            combiner = c
+            c.start(uris, fade) { file, error ->
+                combiner = null
+                main.removeCallbacks(ticker)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                d.dismiss()
+                if (file != null) openEditor(Uri.fromFile(file), fromItem = false)
+                else Toast.makeText(this, getString(R.string.combine_failed, error ?: "?"), Toast.LENGTH_LONG).show()
+            }
+            main.post(ticker)
+        }
+        // Closing the sheet mid-way cancels the combine.
+        d.setOnDismissListener {
+            main.removeCallbacks(ticker)
+            if (combiner != null) {
+                combiner?.cancel()
+                combiner = null
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    private fun runBackup(dest: Uri) {
+        Toast.makeText(this, R.string.backing_up, Toast.LENGTH_SHORT).show()
+        val app = applicationContext
+        io.execute {
+            val msg = try {
+                getString(R.string.backup_done, Backup.export(app, dest))
+            } catch (e: Exception) {
+                DiagLog.log("backup failed: ${e.message}")
+                getString(R.string.backup_failed, e.message ?: e.javaClass.simpleName)
+            }
+            main.post { Toast.makeText(app, msg, Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    private fun runRestore(src: Uri) {
+        Toast.makeText(this, R.string.restoring, Toast.LENGTH_SHORT).show()
+        val app = applicationContext
+        io.execute {
+            val msg = try {
+                val r = Backup.restore(app, src)
+                DiagLog.log("restore: added ${r.added}, skipped ${r.skipped}")
+                getString(R.string.restore_done, r.added, r.skipped)
+            } catch (e: Exception) {
+                DiagLog.log("restore failed: ${e.message}")
+                getString(R.string.restore_failed, e.message ?: e.javaClass.simpleName)
+            }
+            main.post {
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+                if (!isDestroyed) refresh()
+            }
+        }
+    }
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 
     // --- Grid ------------------------------------------------------------
@@ -543,7 +685,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             if (holder is AddHolder) {
-                holder.b.addTile.setOnClickListener { pickLauncher.launch(arrayOf("video/*", "image/gif")) }
+                holder.b.addTile.setOnClickListener { showAddSheet() }
                 return
             }
             val b = (holder as ItemHolder).b

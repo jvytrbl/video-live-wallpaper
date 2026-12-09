@@ -103,4 +103,32 @@
     <string name="add_and_use">Add &amp; use as wallpaper</string>
     <string name="added_to_gallery">Added to gallery</string>
     <string name="gif_sheet_title">Add this GIF</string>
+    <!-- Smooth loop, double-tap, backup, combine -->
+    <string name="smooth_loop">Smooth loop</string>
+    <string name="smooth_loop_note">Softly blends the end of each loop into the start so it doesn\'t jump. Videos only, in Loop mode.</string>
+    <string name="double_tap_label">Double-tap home screen</string>
+    <string name="tap_off">Off</string>
+    <string name="tap_next">Next</string>
+    <string name="tap_replay">Replay</string>
+    <string name="double_tap_note">Double-tap an empty spot on your home screen. Works with launchers that pass taps to the wallpaper, like the Pixel launcher.</string>
+    <string name="backup_gallery">Back up gallery…</string>
+    <string name="restore_backup">Restore from backup…</string>
+    <string name="backing_up">Backing up…</string>
+    <string name="backup_done">Backed up %1$d wallpapers</string>
+    <string name="backup_failed">Backup failed: %1$s</string>
+    <string name="restoring">Restoring…</string>
+    <string name="restore_done">Restored %1$d wallpapers (%2$d already here)</string>
+    <string name="restore_failed">Restore failed: %1$s</string>
+    <string name="add_sheet_title">Add a wallpaper</string>
+    <string name="add_single">Video or GIF</string>
+    <string name="add_combine">Combine videos</string>
+    <string name="combine_title">Combine %1$d clips</string>
+    <string name="combine_transition">Between clips</string>
+    <string name="transition_cut">Cut</string>
+    <string name="transition_fade">Fade through black</string>
+    <string name="combine_note">Clips play in the order you picked them. Next you can trim, crop and add filters.</string>
+    <string name="combine_action">Combine</string>
+    <string name="combining">Combining…</string>
+    <string name="combine_need_two">Pick at least two videos to combine</string>
+    <string name="combine_failed">Couldn\'t combine the videos (%1$s)</string>
 </resources>
