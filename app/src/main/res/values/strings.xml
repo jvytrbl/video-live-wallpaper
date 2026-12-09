@@ -185,4 +185,9 @@
     <string name="preview_lock">Lock</string>
     <string name="preview_home">Home</string>
     <string name="preview_position">%1$d of %2$d · swipe to browse</string>
+    <!-- Framing -->
+    <string name="framing_fill">Fill (crop)</string>
+    <string name="framing_gradient">Fit · gradient</string>
+    <string name="framing_black">Fit · black</string>
+    <string name="editor_hint_fit">Whole video shown · Hold to compare</string>
 </resources>

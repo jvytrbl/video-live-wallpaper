@@ -113,6 +113,12 @@ class EditorActivity : AppCompatActivity() {
     private var fromItem = false
     private val filterTiles = mutableListOf<Pair<ColorGrade.Preset, View>>()
     @Volatile private var comparing = false
+
+    // Framing: Fill (crop) or fit the whole video on a motion gradient / black.
+    @Volatile private var framingMode = FramingMode.FILL
+    @Volatile private var palette = FloatArray(12)
+    // Position in the trimmed clip, 0..1: drives the gradient drift in the preview.
+    @Volatile private var loopPhase = 0f
     private var selectedAdjustment = ColorGrade.Adjustment.EXPOSURE
 
     private val drawRunnable = Runnable {
@@ -121,7 +127,8 @@ class EditorActivity : AppCompatActivity() {
         if (viewW > 0 && viewH > 0) {
             r.drawEditorFrame(viewW, viewH, reg[0], reg[1], reg[2], reg[3],
                 if (comparing) ColorGrade() else grade,
-                if (comparing) Enhance() else enhance, texelX, texelY)
+                if (comparing) Enhance() else enhance, texelX, texelY,
+                framingParams(), loopPhase)
         }
     }
     private val handler = Handler(Looper.getMainLooper())
@@ -136,7 +143,10 @@ class EditorActivity : AppCompatActivity() {
             val p = player
             if (p != null && playerPrepared) {
                 try {
-                    if (p.currentPosition >= trimEndMs || !p.isPlaying) {
+                    val pos = p.currentPosition
+                    loopPhase = ((pos - trimStartMs).toFloat() / (trimEndMs - trimStartMs).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    if (framingMode == FramingMode.GRADIENT) requestRender()
+                    if (pos >= trimEndMs || !p.isPlaying) {
                         p.seekTo(trimStartMs, MediaPlayer.SEEK_CLOSEST)
                         if (!p.isPlaying) p.start()
                     }
@@ -190,6 +200,7 @@ class EditorActivity : AppCompatActivity() {
         setupFilters()
         setupAdjust()
         setupEnhance()
+        setupFraming()
         binding.cropFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyTransform() }
         binding.editorTexture.surfaceTextureListener = surfaceListener
 
@@ -327,6 +338,8 @@ class EditorActivity : AppCompatActivity() {
         })
         binding.cropFrame.setOnTouchListener { v, event ->
             if (transformer != null) return@setOnTouchListener true // locked while saving
+            // Fit modes show the whole video: nothing to move or zoom.
+            if (framingMode != FramingMode.FILL) return@setOnTouchListener true
             scaleDetector.onTouchEvent(event)
             panDetector.onTouchEvent(event)
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
@@ -366,9 +379,48 @@ class EditorActivity : AppCompatActivity() {
 
     /** Recomputes the crop window and redraws the preview. */
     private fun applyTransform() {
+        if (framingMode != FramingMode.FILL) {
+            regionNorm = floatArrayOf(0f, 0f, 1f, 1f) // the whole video
+            requestRender()
+            return
+        }
         val r = visibleRegion() ?: return
         regionNorm = floatArrayOf(r[0] / videoW, r[1] / videoH, r[2] / videoW, r[3] / videoH)
         requestRender()
+    }
+
+    private fun frameAspect(): Float = screenW.toFloat() / screenH
+
+    /** Preview/export framing, or null for Fill. */
+    private fun framingParams(): FramingParams? {
+        val mode = framingMode
+        if (mode == FramingMode.FILL) return null
+        return FramingParams(mode, Framing.fitRect(videoW.toFloat() / videoH, frameAspect()), palette, frameAspect())
+    }
+
+    private fun setupFraming() {
+        // Landscape (or any video wider than the screen shape): show it whole by default.
+        framingMode = if (videoW > videoH) FramingMode.GRADIENT else FramingMode.FILL
+        binding.framingGroup.check(when (framingMode) {
+            FramingMode.GRADIENT -> R.id.framingGradient
+            FramingMode.BLACK -> R.id.framingBlack
+            else -> R.id.framingFill
+        })
+        updateFramingHint()
+        binding.framingGroup.addOnButtonCheckedListener { _, id, checked ->
+            if (!checked) return@addOnButtonCheckedListener
+            framingMode = when (id) {
+                R.id.framingGradient -> FramingMode.GRADIENT
+                R.id.framingBlack -> FramingMode.BLACK
+                else -> FramingMode.FILL
+            }
+            updateFramingHint()
+            applyTransform()
+        }
+    }
+
+    private fun updateFramingHint() {
+        binding.editorHint.setText(if (framingMode == FramingMode.FILL) R.string.editor_hint else R.string.editor_hint_fit)
     }
 
     private fun requestRender() {
@@ -523,6 +575,7 @@ class EditorActivity : AppCompatActivity() {
             val small = android.graphics.Bitmap.createScaledBitmap(
                 frame, size, (size.toLong() * frame.height / frame.width).toInt().coerceAtLeast(1), true)
             val thumbs = ColorGrade.Preset.values().map { it.grade.applyTo(small) }
+            val pal = samplePalette()
             val bg = android.graphics.Bitmap.createScaledBitmap(frame, 64, (64L * frame.height / frame.width).toInt().coerceAtLeast(1), true)
             handler.post {
                 if (isDestroyed) return@post
@@ -530,8 +583,31 @@ class EditorActivity : AppCompatActivity() {
                     tile.findViewById<android.widget.ImageView>(R.id.filterThumb).setImageBitmap(thumbs[i])
                 }
                 setEditorBackground(bg)
+                palette = pal
+                requestRender()
             }
         }.start()
+    }
+
+    /** The video's main colours, from small copies of 6 frames across the clip. */
+    private fun samplePalette(): FloatArray {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(this, sourceUri)
+            val px = ArrayList<Int>()
+            for (f in listOf(0.05, 0.25, 0.45, 0.65, 0.85, 0.98)) {
+                val frame = r.getFrameAtTime((durationMs * f).toLong() * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
+                val small = android.graphics.Bitmap.createScaledBitmap(frame, 32, (32L * frame.height / frame.width).toInt().coerceAtLeast(1), true)
+                val a = IntArray(small.width * small.height)
+                small.getPixels(a, 0, small.width, 0, 0, small.width, small.height)
+                a.forEach { px.add(it) }
+            }
+            Framing.palette(px.toIntArray())
+        } catch (e: Exception) {
+            Framing.palette(IntArray(0))
+        } finally {
+            try { r.release() } catch (_: Exception) {}
+        }
     }
 
     private fun setEditorBackground(bmp: android.graphics.Bitmap) {
@@ -718,14 +794,26 @@ class EditorActivity : AppCompatActivity() {
         // Enhance runs on the full source picture (before the crop), like the preview.
         val enh = enhance
         if (!enh.isIdentity) effects += EnhanceEffect(enh)
-        val isFullFrame = w >= videoW - 1 && h >= videoH - 1
-        if (!isFullFrame) {
-            val ndc = CropMath.toNdc(left, top, w, h, videoW, videoH)
-            effects += Crop(ndc[0], ndc[1], ndc[2], ndc[3])
+        val framing = framingParams()
+        val outW: Int
+        val outH: Int
+        if (framing == null) {
+            val isFullFrame = w >= videoW - 1 && h >= videoH - 1
+            if (!isFullFrame) {
+                val ndc = CropMath.toNdc(left, top, w, h, videoW, videoH)
+                effects += Crop(ndc[0], ndc[1], ndc[2], ndc[3])
+            }
+            // Output size: the cropped area, capped to 1080 px wide when optimizing
+            // (never upscaled), with even dimensions as encoders require.
+            val size = CropMath.outputSize(w, h, optimize, MAX_WIDTH)
+            outW = size[0]; outH = size[1]
+        } else {
+            // Whole video, fitted on a screen-shaped canvas with the background around it.
+            val canvasWidth = if (optimize) MAX_WIDTH else minOf(maxOf(videoW, MAX_WIDTH), 1440)
+            val size = Framing.canvasSize(canvasWidth, screenW, screenH)
+            outW = size[0]; outH = size[1]
+            effects += FramingEffect(framing, outW, outH, (trimEndMs - trimStartMs) * 1000L)
         }
-        // Output size: the cropped area, capped to 1080 px wide when optimizing
-        // (never upscaled), with even dimensions as encoders require.
-        val (outW, outH) = CropMath.outputSize(w, h, optimize, MAX_WIDTH).toList()
         val look = grade
         if (!look.isIdentity) effects += ColorGradeEffect(look)
         effects += Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)
@@ -820,6 +908,8 @@ class EditorActivity : AppCompatActivity() {
         binding.saveButton.setText(if (exporting && useWhenDone) R.string.saving else R.string.save_and_use)
         binding.galleryButton.setText(if (exporting && !useWhenDone) R.string.saving else R.string.add_to_gallery)
         binding.optimizeSwitch.isEnabled = !exporting
+        binding.framingGroup.isEnabled = !exporting
+        for (i in 0 until binding.framingGroup.childCount) binding.framingGroup.getChildAt(i).isEnabled = !exporting
         binding.trimSlider.isEnabled = !exporting && durationMs >= 300
         binding.tabGroup.isEnabled = !exporting
         binding.adjustSlider.isEnabled = !exporting

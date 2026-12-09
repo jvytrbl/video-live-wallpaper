@@ -307,6 +307,15 @@ class VideoFrameRenderer {
     private var editorDenoiseHandle = -1
     private var editorDebandHandle = -1
     private var editorTexelHandle = -1
+    private var editorRegionHandle = -1
+    private var editorRectHandle = -1
+    private var editorPhaseHandle = -1
+    private var editorAspectHandle = -1
+    private var editorBgModeHandle = -1
+    private val editorPaletteHandles = IntArray(4) { -1 }
+    private val fullQuad: java.nio.FloatBuffer = java.nio.ByteBuffer.allocateDirect(8 * 4)
+        .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
+        .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
 
     /**
      * Draws the newest video frame for the editor: the part of the picture
@@ -321,41 +330,44 @@ class VideoFrameRenderer {
         enhance: Enhance = Enhance(),
         texelX: Float = 0f,
         texelY: Float = 0f,
+        framing: FramingParams? = null,
+        phase: Float = 0f,
     ) {
         if (videoSurfaceTexture == null) return
         if (editorProgram == 0 && !createEditorProgram()) return
         consumePendingFrames()
 
-        // Texture v runs 0 (top of picture) .. 1 (bottom); setQuad's 6th
-        // argument is the v of the bottom-of-screen vertices.
-        setQuad(-1f, -1f, 1f, 1f, left, top + height, left + width, top)
-
+        // One full-screen quad; the fragment shader decides per pixel whether
+        // it shows the video (in its rect: cropped for Fill, fitted otherwise)
+        // or the background, then applies the colour look to everything.
+        val rect = framing?.rect ?: floatArrayOf(0f, 0f, 1f, 1f)
         GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(editorProgram)
         GLES20.glUniformMatrix4fv(editorTexMatrixHandle, 1, false, texMatrix, 0)
         val values = grade.uniformValues()
-        for (i in values.indices) GLES20.glUniform1f(editorUniformHandles[i], values[i])
+        for (k in values.indices) GLES20.glUniform1f(editorUniformHandles[k], values[k])
         GLES20.glUniform1f(editorSharpenHandle, enhance.sharpen)
         GLES20.glUniform1f(editorDenoiseHandle, enhance.denoise)
         GLES20.glUniform1f(editorDebandHandle, enhance.deband)
         GLES20.glUniform2f(editorTexelHandle, texelX, texelY)
+        GLES20.glUniform4f(editorRegionHandle, left, top, width, height)
+        GLES20.glUniform4f(editorRectHandle, rect[0], rect[1], rect[2], rect[3])
+        GLES20.glUniform1f(editorPhaseHandle, phase)
+        GLES20.glUniform1f(editorAspectHandle, framing?.canvasAspect ?: (viewportWidth.toFloat() / viewportHeight.coerceAtLeast(1)))
+        GLES20.glUniform1f(editorBgModeHandle, (framing?.mode ?: FramingMode.FILL).shaderValue)
+        val pal = framing?.palette ?: FloatArray(12)
+        for (k in 0 until 4) GLES20.glUniform3f(editorPaletteHandles[k], pal[k * 3], pal[k * 3 + 1], pal[k * 3 + 2])
 
-        val buffer = vertexBuffer ?: return
-        buffer.position(0)
-        GLES20.glVertexAttribPointer(editorPositionHandle, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, buffer)
+        fullQuad.position(0)
+        GLES20.glVertexAttribPointer(editorPositionHandle, 2, GLES20.GL_FLOAT, false, 0, fullQuad)
         GLES20.glEnableVertexAttribArray(editorPositionHandle)
-        buffer.position(2)
-        GLES20.glVertexAttribPointer(editorTexCoordHandle, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, buffer)
-        GLES20.glEnableVertexAttribArray(editorTexCoordHandle)
-
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTextureId)
         GLES20.glUniform1i(editorTextureHandle, 0)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisableVertexAttribArray(editorPositionHandle)
-        GLES20.glDisableVertexAttribArray(editorTexCoordHandle)
         swap()
     }
 
@@ -392,6 +404,12 @@ class VideoFrameRenderer {
         editorDenoiseHandle = GLES20.glGetUniformLocation(program, "uDenoise")
         editorDebandHandle = GLES20.glGetUniformLocation(program, "uDeband")
         editorTexelHandle = GLES20.glGetUniformLocation(program, "uTexel")
+        editorRegionHandle = GLES20.glGetUniformLocation(program, "uRegion")
+        editorRectHandle = GLES20.glGetUniformLocation(program, "uRect")
+        editorPhaseHandle = GLES20.glGetUniformLocation(program, "uPhase")
+        editorAspectHandle = GLES20.glGetUniformLocation(program, "uCanvasAspect")
+        editorBgModeHandle = GLES20.glGetUniformLocation(program, "uBgMode")
+        Framing.UNIFORM_PALETTE.forEachIndexed { k, n -> editorPaletteHandles[k] = GLES20.glGetUniformLocation(program, n) }
         return true
     }
 
@@ -1040,29 +1058,40 @@ class VideoFrameRenderer {
 
         // Editor: like the video shader, plus vPos (position on screen,
         // 0..1) for the vignette.
+        // Editor: a full-screen quad; vPos is the position on screen (0..1, y up).
         private const val EDITOR_VERTEX_SHADER_SRC = """
             attribute vec2 aPosition;
-            attribute vec2 aTexCoord;
-            uniform mat4 uTexMatrix;
-            varying vec2 vTexCoord;
             varying vec2 vPos;
             void main() {
                 gl_Position = vec4(aPosition, 0.0, 1.0);
-                vTexCoord = (uTexMatrix * vec4(aTexCoord.x, 1.0 - aTexCoord.y, 0.0, 1.0)).xy;
                 vPos = aPosition * 0.5 + 0.5;
             }
         """
 
+        // Per pixel: inside uRect show the video (uRegion = which part of the
+        // upright picture, y down), mapped through the SurfaceTexture matrix;
+        // outside, the framing background. Then enhance (video) and grade (all).
         private const val EDITOR_FRAGMENT_SHADER_SRC = """
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
-            varying vec2 vTexCoord;
             varying vec2 vPos;
             uniform samplerExternalOES uTexture;
+            uniform mat4 uTexMatrix;
+            uniform vec4 uRegion;
             #define SAMPLE(p) texture2D(uTexture, p).rgb
-        """ + Enhance.GLSL + ColorGrade.GLSL + """
+        """ + Enhance.GLSL + ColorGrade.GLSL + Framing.GLSL + """
             void main() {
-                gl_FragColor = vec4(grade(enhance(vTexCoord), vPos), 1.0);
+                vec2 p = vec2(vPos.x, 1.0 - vPos.y);
+                vec3 col;
+                if (p.x >= uRect.x && p.x <= uRect.z && p.y >= uRect.y && p.y <= uRect.w) {
+                    vec2 uv = (p - uRect.xy) / (uRect.zw - uRect.xy);
+                    vec2 disp = uRegion.xy + uv * uRegion.zw;
+                    vec2 tc = (uTexMatrix * vec4(disp.x, 1.0 - disp.y, 0.0, 1.0)).xy;
+                    col = enhance(tc);
+                } else {
+                    col = background(p);
+                }
+                gl_FragColor = vec4(grade(col, vPos), 1.0);
             }
         """
 
