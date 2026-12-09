@@ -136,6 +136,9 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
         prefs = PreferenceManager.getDefaultSharedPreferences(this)
         gifPreview = GifPreview(binding.previewGif)
+        // VideoView asks for audio focus by default whenever it starts, which
+        // pauses music apps even though our previews are muted. Never ask.
+        binding.previewVideo.setAudioFocusRequest(android.media.AudioManager.AUDIOFOCUS_NONE)
         currentSpeed = prefs.getFloat(VideoWallpaperService.PREF_PLAYBACK_SPEED, VideoWallpaperService.DEFAULT_SPEED)
 
         // Draw behind the status/navigation bars, keeping content clear of them.

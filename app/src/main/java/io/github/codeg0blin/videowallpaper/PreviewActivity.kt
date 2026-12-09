@@ -46,6 +46,8 @@ class PreviewActivity : AppCompatActivity() {
         binding = ActivityPreviewBinding.inflate(layoutInflater)
         setContentView(binding.root)
         gifPreview = GifPreview(binding.fullGif)
+        // Muted preview: don't take audio focus (it would pause the user's music).
+        binding.fullVideo.setAudioFocusRequest(android.media.AudioManager.AUDIOFOCUS_NONE)
         speed = PreferenceManager.getDefaultSharedPreferences(this)
             .getFloat(VideoWallpaperService.PREF_PLAYBACK_SPEED, VideoWallpaperService.DEFAULT_SPEED)
 
