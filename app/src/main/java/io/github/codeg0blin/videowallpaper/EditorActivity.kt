@@ -1,6 +1,6 @@
 package io.github.codeg0blin.videowallpaper
 
-import android.graphics.Matrix
+import android.content.res.ColorStateList
 import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import android.view.GestureDetector
@@ -21,6 +22,10 @@ import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.core.content.ContextCompat
+import com.google.android.material.chip.Chip
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -30,6 +35,7 @@ import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -76,8 +82,33 @@ class EditorActivity : AppCompatActivity() {
     private var trimEndMs = 0L
 
     private var player: MediaPlayer? = null
-    private var playerSurface: Surface? = null
     private var playerPrepared = false
+
+    // Preview: MediaPlayer decodes into the renderer's texture; the renderer
+    // draws the crop window with the color grade onto the TextureView, on
+    // its own GL thread.
+    private var renderThread: HandlerThread? = null
+    private var renderHandler: Handler? = null
+    private var renderer: VideoFrameRenderer? = null
+    private var previewSurface: Surface? = null
+    @Volatile private var viewW = 0
+    @Volatile private var viewH = 0
+    // Crop window as fractions of the picture [left, top, width, height].
+    @Volatile private var regionNorm = floatArrayOf(0f, 0f, 1f, 1f)
+
+    // Color look being edited; comparing = finger held down to see the original.
+    @Volatile private var grade = ColorGrade()
+    @Volatile private var comparing = false
+    private var selectedAdjustment = ColorGrade.Adjustment.EXPOSURE
+
+    private val drawRunnable = Runnable {
+        val r = renderer ?: return@Runnable
+        val reg = regionNorm
+        if (viewW > 0 && viewH > 0) {
+            r.drawEditorFrame(viewW, viewH, reg[0], reg[1], reg[2], reg[3],
+                if (comparing) ColorGrade() else grade)
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
 
     private var transformer: Transformer? = null
@@ -138,6 +169,9 @@ class EditorActivity : AppCompatActivity() {
 
         setupTrim()
         setupGestures()
+        setupTabs()
+        setupFilters()
+        setupAdjust()
         binding.cropFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyTransform() }
         binding.editorTexture.surfaceTextureListener = surfaceListener
 
@@ -259,6 +293,10 @@ class EditorActivity : AppCompatActivity() {
                 applyTransform()
                 return true
             }
+            override fun onLongPress(e: MotionEvent) {
+                comparing = true
+                requestRender()
+            }
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 zoom = 1f
                 centerX = videoW / 2f
@@ -271,7 +309,13 @@ class EditorActivity : AppCompatActivity() {
             if (transformer != null) return@setOnTouchListener true // locked while saving
             scaleDetector.onTouchEvent(event)
             panDetector.onTouchEvent(event)
-            if (event.actionMasked == MotionEvent.ACTION_UP) v.performClick()
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                if (comparing) {
+                    comparing = false
+                    requestRender()
+                }
+                if (event.actionMasked == MotionEvent.ACTION_UP) v.performClick()
+            }
             true
         }
     }
@@ -300,46 +344,172 @@ class EditorActivity : AppCompatActivity() {
         return r
     }
 
+    /** Recomputes the crop window and redraws the preview. */
     private fun applyTransform() {
-        val region = visibleRegion() ?: return
-        val fw = binding.cropFrame.width.toFloat()
-        val fh = binding.cropFrame.height.toFloat()
-        val s = currentScale()
-        // TextureView first stretches the video to the view's size; undo
-        // that, scale to the zoomed size, then shift the visible window to
-        // the view's top-left corner.
-        val m = Matrix()
-        m.setScale(videoW * s / fw, videoH * s / fh)
-        m.postTranslate(-region[0] * s, -region[1] * s)
-        binding.editorTexture.setTransform(m)
-        binding.editorTexture.invalidate()
+        val r = visibleRegion() ?: return
+        regionNorm = floatArrayOf(r[0] / videoW, r[1] / videoH, r[2] / videoW, r[3] / videoH)
+        requestRender()
+    }
+
+    private fun requestRender() {
+        val h = renderHandler ?: return
+        h.removeCallbacks(drawRunnable)
+        h.post(drawRunnable)
+    }
+
+    // --- Tabs, filters, adjustments ---------------------------------------
+
+    private fun setupTabs() {
+        binding.tabGroup.addOnButtonCheckedListener { _, id, checked ->
+            if (!checked) return@addOnButtonCheckedListener
+            binding.trimPanel.visibility = if (id == binding.tabTrim.id) View.VISIBLE else View.GONE
+            binding.filtersPanel.visibility = if (id == binding.tabFilters.id) View.VISIBLE else View.GONE
+            binding.adjustPanel.visibility = if (id == binding.tabAdjust.id) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun makeChip(text: String): Chip = Chip(this).apply {
+        this.text = text
+        isCheckable = true
+        isCheckedIconVisible = false
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        chipBackgroundColor = ColorStateList(states, intArrayOf(
+            ContextCompat.getColor(context, R.color.accent),
+            ContextCompat.getColor(context, R.color.surface),
+        ))
+        setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+        chipStrokeWidth = 0f
+    }
+
+    private fun setupFilters() {
+        ColorGrade.Preset.values().forEach { preset ->
+            val chip = makeChip(preset.label)
+            chip.id = View.generateViewId()
+            chip.tag = preset
+            chip.setOnCheckedChangeListener { _, isChecked ->
+                if (!isChecked) return@setOnCheckedChangeListener
+                grade = preset.grade
+                updateAdjustSlider()
+                requestRender()
+            }
+            binding.filterChips.addView(chip)
+            if (preset == ColorGrade.Preset.NONE) chip.isChecked = true
+        }
+    }
+
+    private fun setupAdjust() {
+        ColorGrade.Adjustment.values().forEach { adj ->
+            val chip = makeChip(adj.label)
+            chip.id = View.generateViewId()
+            chip.setOnCheckedChangeListener { _, isChecked ->
+                if (!isChecked) return@setOnCheckedChangeListener
+                selectedAdjustment = adj
+                updateAdjustSlider()
+            }
+            binding.adjustChips.addView(chip)
+            if (adj == selectedAdjustment) chip.isChecked = true
+        }
+        binding.adjustSlider.addOnChangeListener { _, value, fromUser ->
+            binding.adjustValueText.text = value.roundToInt().toString()
+            if (!fromUser) return@addOnChangeListener
+            grade = grade.with(selectedAdjustment, value / 100f)
+            requestRender()
+        }
+        binding.resetAdjustButton.setOnClickListener {
+            grade = ColorGrade()
+            for (i in 0 until binding.filterChips.childCount) {
+                val c = binding.filterChips.getChildAt(i) as Chip
+                if (c.tag == ColorGrade.Preset.NONE) c.isChecked = true
+            }
+            updateAdjustSlider()
+            requestRender()
+        }
+        updateAdjustSlider()
+    }
+
+    /** Points the slider at the selected adjustment's range and current value. */
+    private fun updateAdjustSlider() {
+        val adj = selectedAdjustment
+        val slider = binding.adjustSlider
+        slider.valueFrom = if (adj.min < 0f) -100f else 0f
+        slider.valueTo = 100f
+        slider.value = (grade.get(adj) * 100f).roundToInt().toFloat().coerceIn(slider.valueFrom, slider.valueTo)
+        binding.adjustValueText.text = slider.value.roundToInt().toString()
     }
 
     // --- Preview player --------------------------------------------------
 
     private val surfaceListener = object : TextureView.SurfaceTextureListener {
         override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-            startPreview(st)
+            viewW = width
+            viewH = height
+            startRenderer(st)
         }
         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-            applyTransform()
+            viewW = width
+            viewH = height
+            requestRender()
         }
         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-            releasePreview()
+            releasePlayer()
+            releaseRendererBlocking()
             return true
         }
         override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
     }
 
-    private fun startPreview(st: SurfaceTexture) {
-        releasePreview()
+    /** Starts the GL preview on the TextureView, then the player once it's ready. */
+    private fun startRenderer(st: SurfaceTexture) {
+        releaseRendererBlocking()
+        val thread = HandlerThread("EditorPreview").also { it.start() }
+        val h = Handler(thread.looper)
+        renderThread = thread
+        renderHandler = h
+        val surface = Surface(st)
+        previewSurface = surface
+        h.post {
+            val r = VideoFrameRenderer()
+            if (!r.start(surface)) {
+                handler.post {
+                    Toast.makeText(this, R.string.error_video_unreadable, Toast.LENGTH_LONG).show()
+                    finish()
+                }
+                return@post
+            }
+            r.onFrameAvailableListener = { requestRender() }
+            renderer = r
+            val input = r.getVideoInputSurface()
+            handler.post { if (input != null && !isDestroyed) startPlayer(input) }
+        }
+    }
+
+    private fun releaseRendererBlocking() {
+        val h = renderHandler
+        val r = renderer
+        renderer = null
+        renderHandler = null
+        if (h != null) {
+            h.removeCallbacksAndMessages(null)
+            val done = CountDownLatch(1)
+            h.post {
+                r?.release()
+                done.countDown()
+            }
+            done.await(2, TimeUnit.SECONDS)
+        }
+        renderThread?.quitSafely()
+        renderThread = null
+        previewSurface?.release()
+        previewSurface = null
+    }
+
+    private fun startPlayer(input: Surface) {
+        releasePlayer()
         try {
-            val surface = Surface(st)
-            playerSurface = surface
             val p = MediaPlayer()
             player = p
             p.setDataSource(this, sourceUri)
-            p.setSurface(surface)
+            p.setSurface(input)
             p.setVolume(0f, 0f)
             p.setOnPreparedListener {
                 playerPrepared = true
@@ -362,13 +532,11 @@ class EditorActivity : AppCompatActivity() {
         }
     }
 
-    private fun releasePreview() {
+    private fun releasePlayer() {
         handler.removeCallbacks(loopRunnable)
         playerPrepared = false
         player?.release()
         player = null
-        playerSurface?.release()
-        playerSurface = null
     }
 
     override fun onPause() {
@@ -399,6 +567,8 @@ class EditorActivity : AppCompatActivity() {
         // Output size: the cropped area, capped to 1080 px wide when optimizing
         // (never upscaled), with even dimensions as encoders require.
         val (outW, outH) = CropMath.outputSize(w, h, optimize, MAX_WIDTH).toList()
+        val look = grade
+        if (!look.isIdentity) effects += ColorGradeEffect(look)
         effects += Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)
 
         val clipping = MediaItem.ClippingConfiguration.Builder()
@@ -430,9 +600,14 @@ class EditorActivity : AppCompatActivity() {
 
         setExporting(true)
         // Free the preview's hardware decoder for the export.
-        releasePreview()
-        DiagLog.log("editor: export ${outW}x$outH, ${item.durationMs}ms, optimize=$optimize")
-        t.start(edited, item.mediaFile(this).absolutePath)
+        releasePlayer()
+        DiagLog.log("editor: export ${outW}x$outH, ${item.durationMs}ms, optimize=$optimize, look=$look")
+        // HDR phone videos are tone-mapped to SDR: wallpapers don't need HDR,
+        // and the color look is designed for (and previewed in) SDR.
+        val composition = Composition.Builder(EditedMediaItemSequence(edited))
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .build()
+        t.start(composition, item.mediaFile(this).absolutePath)
         handler.post(progressRunnable)
     }
 
@@ -463,7 +638,7 @@ class EditorActivity : AppCompatActivity() {
             outputItem?.mediaFile(this@EditorActivity)?.delete()
             outputItem = null
             setExporting(false)
-            binding.editorTexture.surfaceTexture?.let { startPreview(it) }
+            renderer?.getVideoInputSurface()?.let { startPlayer(it) }
             Toast.makeText(
                 this@EditorActivity,
                 getString(R.string.error_export_failed, exportException.errorCodeName),
@@ -477,6 +652,12 @@ class EditorActivity : AppCompatActivity() {
         binding.saveButton.setText(if (exporting) R.string.saving else R.string.save_and_use)
         binding.optimizeSwitch.isEnabled = !exporting
         binding.trimSlider.isEnabled = !exporting && durationMs >= 300
+        binding.tabGroup.isEnabled = !exporting
+        binding.adjustSlider.isEnabled = !exporting
+        binding.resetAdjustButton.isEnabled = !exporting
+        for (g in listOf(binding.filterChips, binding.adjustChips)) {
+            for (i in 0 until g.childCount) g.getChildAt(i).isEnabled = !exporting
+        }
         binding.cropFrame.isEnabled = !exporting
         binding.progressBar.visibility = if (exporting) View.VISIBLE else View.INVISIBLE
         binding.progressBar.isIndeterminate = true
@@ -493,7 +674,8 @@ class EditorActivity : AppCompatActivity() {
             outputItem?.mediaFile(this)?.delete()
         }
         transformer = null
-        releasePreview()
+        releasePlayer()
+        releaseRendererBlocking()
     }
 
     companion object {

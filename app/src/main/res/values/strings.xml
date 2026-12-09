@@ -43,8 +43,12 @@
 
     <!-- Editor -->
     <string name="editor_title">Edit video</string>
-    <string name="editor_hint">Drag to move · Pinch to zoom · Double-tap to reset</string>
+    <string name="editor_hint">Drag to move · Pinch to zoom · Double-tap to reset · Hold to compare</string>
     <string name="trim_label">Trim</string>
+    <string name="tab_trim">Trim</string>
+    <string name="tab_filters">Filters</string>
+    <string name="tab_adjust">Adjust</string>
+    <string name="reset_adjustments">Reset all</string>
     <string name="trim_value_format">%1$s – %2$s  (%3$.1fs)</string>
     <string name="optimize_label">Optimize for wallpaper (1080p, 30fps, smaller file)</string>
     <string name="cancel">Cancel</string>

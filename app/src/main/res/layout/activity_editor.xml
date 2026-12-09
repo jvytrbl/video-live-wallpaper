@@ -41,9 +41,8 @@
         android:layout_height="0dp"
         android:layout_marginTop="10dp"
         android:background="@color/surface"
-        android:clipChildren="true"
         android:foreground="@drawable/crop_frame_border"
-        app:layout_constraintBottom_toTopOf="@id/trimLabel"
+        app:layout_constraintBottom_toTopOf="@id/tabGroup"
         app:layout_constraintDimensionRatio="9:19.5"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
@@ -56,52 +55,197 @@
 
     </FrameLayout>
 
-    <TextView
-        android:id="@+id/trimLabel"
-        android:layout_width="wrap_content"
+    <com.google.android.material.button.MaterialButtonToggleGroup
+        android:id="@+id/tabGroup"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:text="@string/trim_label"
-        android:textColor="@color/text_primary"
-        android:textSize="12sp"
-        app:layout_constraintBottom_toTopOf="@id/trimSlider"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/cropFrame" />
-
-    <TextView
-        android:id="@+id/trimValueText"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:textColor="@color/text_secondary"
-        android:textSize="12sp"
-        app:layout_constraintBaseline_toBaselineOf="@id/trimLabel"
-        app:layout_constraintEnd_toEndOf="parent" />
-
-    <com.google.android.material.slider.RangeSlider
-        android:id="@+id/trimSlider"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        app:labelBehavior="gone"
-        app:thumbColor="@color/accent"
-        app:trackColorActive="@color/accent"
-        app:trackColorInactive="@color/surface"
-        app:layout_constraintBottom_toTopOf="@id/optimizeSwitch"
+        app:layout_constraintBottom_toTopOf="@id/panelContainer"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/trimLabel" />
+        app:layout_constraintTop_toBottomOf="@id/cropFrame"
+        app:selectionRequired="true"
+        app:singleSelection="true"
+        app:checkedButton="@id/tabTrim">
 
-    <com.google.android.material.materialswitch.MaterialSwitch
-        android:id="@+id/optimizeSwitch"
+        <Button
+            android:id="@+id/tabTrim"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="@string/tab_trim"
+            android:textColor="@color/toggle_text"
+            android:textSize="12sp"
+            app:backgroundTint="@color/toggle_bg"
+            app:strokeColor="@color/accent" />
+
+        <Button
+            android:id="@+id/tabFilters"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="@string/tab_filters"
+            android:textColor="@color/toggle_text"
+            android:textSize="12sp"
+            app:backgroundTint="@color/toggle_bg"
+            app:strokeColor="@color/accent" />
+
+        <Button
+            android:id="@+id/tabAdjust"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="@string/tab_adjust"
+            android:textColor="@color/toggle_text"
+            android:textSize="12sp"
+            app:backgroundTint="@color/toggle_bg"
+            app:strokeColor="@color/accent" />
+    </com.google.android.material.button.MaterialButtonToggleGroup>
+
+    <!-- One panel visible at a time, chosen by the tabs above. -->
+    <FrameLayout
+        android:id="@+id/panelContainer"
         android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:checked="true"
-        android:text="@string/optimize_label"
-        android:textColor="@color/text_primary"
-        android:textSize="12sp"
+        android:layout_height="118dp"
+        android:layout_marginTop="6dp"
         app:layout_constraintBottom_toTopOf="@id/progressBar"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/trimSlider" />
+        app:layout_constraintTop_toBottomOf="@id/tabGroup">
+
+        <LinearLayout
+            android:id="@+id/trimPanel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/trim_label"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/trimValueText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <com.google.android.material.slider.RangeSlider
+                android:id="@+id/trimSlider"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:labelBehavior="gone"
+                app:thumbColor="@color/accent"
+                app:trackColorActive="@color/accent"
+                app:trackColorInactive="@color/surface" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/optimizeSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:checked="true"
+                android:text="@string/optimize_label"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <HorizontalScrollView
+            android:id="@+id/filtersPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/filterChips"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:selectionRequired="true"
+                app:singleLine="true"
+                app:singleSelection="true" />
+        </HorizontalScrollView>
+
+        <LinearLayout
+            android:id="@+id/adjustPanel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:scrollbars="none">
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/adjustChips"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    app:selectionRequired="true"
+                    app:singleLine="true"
+                    app:singleSelection="true" />
+            </HorizontalScrollView>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <com.google.android.material.slider.Slider
+                    android:id="@+id/adjustSlider"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:stepSize="1"
+                    android:valueFrom="-100"
+                    android:valueTo="100"
+                    app:labelBehavior="gone"
+                    app:thumbColor="@color/accent"
+                    app:trackColorActive="@color/accent"
+                    app:trackColorInactive="@color/surface" />
+
+                <TextView
+                    android:id="@+id/adjustValueText"
+                    android:layout_width="40dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="end"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/resetAdjustButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end"
+                android:background="?attr/selectableItemBackground"
+                android:padding="4dp"
+                android:text="@string/reset_adjustments"
+                android:textColor="@color/accent"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </FrameLayout>
 
     <com.google.android.material.progressindicator.LinearProgressIndicator
         android:id="@+id/progressBar"
@@ -115,7 +259,7 @@
         app:layout_constraintBottom_toTopOf="@id/buttonRow"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/optimizeSwitch" />
+        app:layout_constraintTop_toBottomOf="@id/panelContainer" />
 
     <LinearLayout
         android:id="@+id/buttonRow"

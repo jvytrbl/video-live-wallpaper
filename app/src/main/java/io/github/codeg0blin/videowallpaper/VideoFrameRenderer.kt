@@ -295,6 +295,91 @@ class VideoFrameRenderer {
         }
     }
 
+    // --- Editor preview (crop window + color grade) ----------------------
+
+    private var editorProgram = 0
+    private var editorPositionHandle = -1
+    private var editorTexCoordHandle = -1
+    private var editorTextureHandle = -1
+    private var editorTexMatrixHandle = -1
+    private val editorUniformHandles = IntArray(ColorGrade.UNIFORM_NAMES.size) { -1 }
+
+    /**
+     * Draws the newest video frame for the editor: the part of the picture
+     * from ([left], [top]) of size [width] x [height] (fractions 0..1 of the
+     * upright picture, y down) stretched over the whole viewport, with
+     * [grade] applied — the same crop and color math the export uses.
+     */
+    fun drawEditorFrame(
+        viewportWidth: Int, viewportHeight: Int,
+        left: Float, top: Float, width: Float, height: Float,
+        grade: ColorGrade,
+    ) {
+        if (videoSurfaceTexture == null) return
+        if (editorProgram == 0 && !createEditorProgram()) return
+        consumePendingFrames()
+
+        // Texture v runs 0 (top of picture) .. 1 (bottom); setQuad's 6th
+        // argument is the v of the bottom-of-screen vertices.
+        setQuad(-1f, -1f, 1f, 1f, left, top + height, left + width, top)
+
+        GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glUseProgram(editorProgram)
+        GLES20.glUniformMatrix4fv(editorTexMatrixHandle, 1, false, texMatrix, 0)
+        val values = grade.uniformValues()
+        for (i in values.indices) GLES20.glUniform1f(editorUniformHandles[i], values[i])
+
+        val buffer = vertexBuffer ?: return
+        buffer.position(0)
+        GLES20.glVertexAttribPointer(editorPositionHandle, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, buffer)
+        GLES20.glEnableVertexAttribArray(editorPositionHandle)
+        buffer.position(2)
+        GLES20.glVertexAttribPointer(editorTexCoordHandle, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, buffer)
+        GLES20.glEnableVertexAttribArray(editorTexCoordHandle)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTextureId)
+        GLES20.glUniform1i(editorTextureHandle, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(editorPositionHandle)
+        GLES20.glDisableVertexAttribArray(editorTexCoordHandle)
+        swap()
+    }
+
+    private fun createEditorProgram(): Boolean {
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, EDITOR_VERTEX_SHADER_SRC)
+        if (vs == 0) return false
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, EDITOR_FRAGMENT_SHADER_SRC)
+        if (fs == 0) {
+            GLES20.glDeleteShader(vs)
+            return false
+        }
+        val program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vs)
+        GLES20.glAttachShader(program, fs)
+        GLES20.glLinkProgram(program)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] == 0) {
+            Log.e(TAG, "Editor program link failed: ${GLES20.glGetProgramInfoLog(program)}")
+            GLES20.glDeleteProgram(program)
+            return false
+        }
+        editorProgram = program
+        editorPositionHandle = GLES20.glGetAttribLocation(program, "aPosition")
+        editorTexCoordHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
+        editorTextureHandle = GLES20.glGetUniformLocation(program, "uTexture")
+        editorTexMatrixHandle = GLES20.glGetUniformLocation(program, "uTexMatrix")
+        ColorGrade.UNIFORM_NAMES.forEachIndexed { i, n ->
+            editorUniformHandles[i] = GLES20.glGetUniformLocation(program, n)
+        }
+        return true
+    }
+
     private fun swap() {
         if (EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
             lastSuccessfulSwapAtMs = android.os.SystemClock.uptimeMillis()
@@ -721,6 +806,10 @@ class VideoFrameRenderer {
             GLES20.glDeleteTextures(1, intArrayOf(videoTextureId), 0)
             videoTextureId = 0
         }
+        if (editorProgram != 0) {
+            GLES20.glDeleteProgram(editorProgram)
+            editorProgram = 0
+        }
         releaseGifTexture()
         if (gifProgram != 0) {
             GLES20.glDeleteProgram(gifProgram)
@@ -820,6 +909,34 @@ class VideoFrameRenderer {
             uniform sampler2D uTexture;
             void main() {
                 gl_FragColor = vec4(texture2D(uTexture, vTexCoord).rgb, 1.0);
+            }
+        """
+
+        // Editor: like the video shader, plus vPos (position on screen,
+        // 0..1) for the vignette.
+        private const val EDITOR_VERTEX_SHADER_SRC = """
+            attribute vec2 aPosition;
+            attribute vec2 aTexCoord;
+            uniform mat4 uTexMatrix;
+            varying vec2 vTexCoord;
+            varying vec2 vPos;
+            void main() {
+                gl_Position = vec4(aPosition, 0.0, 1.0);
+                vTexCoord = (uTexMatrix * vec4(aTexCoord.x, 1.0 - aTexCoord.y, 0.0, 1.0)).xy;
+                vPos = aPosition * 0.5 + 0.5;
+            }
+        """
+
+        private const val EDITOR_FRAGMENT_SHADER_SRC = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            varying vec2 vTexCoord;
+            varying vec2 vPos;
+            uniform samplerExternalOES uTexture;
+        """ + ColorGrade.GLSL + """
+            void main() {
+                vec4 s = texture2D(uTexture, vTexCoord);
+                gl_FragColor = vec4(grade(s.rgb, vPos), 1.0);
             }
         """
 
