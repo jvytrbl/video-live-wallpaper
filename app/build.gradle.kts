@@ -66,10 +66,14 @@ android {
 }
 
 // Used only by the CI security scan: `-PosvLock --write-locks` writes
-// app/gradle.lockfile (every resolved library + version) for OSV-Scanner.
-// Normal builds don't lock anything.
+// app/gradle.lockfile listing every library that ships inside the APK
+// (the release runtime classpath) for OSV-Scanner. Build-tool-only
+// libraries (lint, the device test runner...) never reach the phone, so
+// they're not part of the scan. Normal builds don't lock anything.
 if (project.hasProperty("osvLock")) {
-    dependencyLocking { lockAllConfigurations() }
+    configurations.matching { it.name == "releaseRuntimeClasspath" }.configureEach {
+        resolutionStrategy.activateDependencyLocking()
+    }
 }
 
 dependencies {
@@ -88,4 +92,13 @@ dependencies {
     implementation("androidx.media3:media3-common:1.4.1")
 
     testImplementation("junit:junit:4.13.2")
+
+    constraints {
+        // Media3 pulls in Guava 33.0.0, affected by GHSA-xxph-c9ww-hj94 (memory
+        // exhaustion when deserializing attacker-supplied Java objects).
+        // LivePaper never deserializes untrusted objects, but the fix is free.
+        implementation("com.google.guava:guava:33.7.2-android") {
+            because("GHSA-xxph-c9ww-hj94 fixed in 33.7.2")
+        }
+    }
 }
