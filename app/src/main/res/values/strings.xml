@@ -190,4 +190,6 @@
     <string name="framing_gradient">Fit · gradient</string>
     <string name="framing_black">Fit · black</string>
     <string name="editor_hint_fit">Whole video shown · Hold to compare</string>
+    <string name="editor_hint_fit_same_shape">This video already matches your screen shape · no space for a background</string>
+    <string name="framing_same_shape_toast">This video already has your screen\'s shape, so it fills the screen and the background can\'t show. Fit modes make a difference for landscape or square videos.</string>
 </resources>

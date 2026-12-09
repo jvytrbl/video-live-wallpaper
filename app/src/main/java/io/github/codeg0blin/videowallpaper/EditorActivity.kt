@@ -419,8 +419,22 @@ class EditorActivity : AppCompatActivity() {
         }
     }
 
+    /** True when the video is (almost) the screen's shape: fitting leaves no room around it. */
+    private fun fitsScreenShape(): Boolean {
+        val va = videoW.toFloat() / videoH
+        return kotlin.math.abs(va - frameAspect()) / frameAspect() < 0.04f
+    }
+
     private fun updateFramingHint() {
-        binding.editorHint.setText(if (framingMode == FramingMode.FILL) R.string.editor_hint else R.string.editor_hint_fit)
+        binding.editorHint.setText(when {
+            framingMode == FramingMode.FILL -> R.string.editor_hint
+            fitsScreenShape() -> R.string.editor_hint_fit_same_shape
+            else -> R.string.editor_hint_fit
+        })
+        if (framingMode != FramingMode.FILL && fitsScreenShape()) {
+            Toast.makeText(this, R.string.framing_same_shape_toast, Toast.LENGTH_LONG).show()
+        }
+        DiagLog.log("editor: framing=$framingMode video=${videoW}x$videoH screen=${screenW}x$screenH")
     }
 
     private fun requestRender() {
@@ -869,7 +883,6 @@ class EditorActivity : AppCompatActivity() {
             Thread {
                 Library.makeThumbnail(this@EditorActivity, item)
                 Library.add(this@EditorActivity, item)
-                if (useWhenDone) Library.setActive(this@EditorActivity, item)
                 handler.post {
                     DiagLog.log("editor: export done, ${item.mediaFile(this@EditorActivity).length() / 1024} KB")
                     Toast.makeText(this@EditorActivity,
@@ -878,7 +891,11 @@ class EditorActivity : AppCompatActivity() {
                             fromItem -> R.string.saved_as_copy
                             else -> R.string.saved_to_gallery
                         }, Toast.LENGTH_SHORT).show()
-                    setResult(RESULT_OK)
+                    // The home screen selects it and, for "Save & use", asks
+                    // Home / Lock / Both (one place owns applying).
+                    setResult(RESULT_OK, android.content.Intent()
+                        .putExtra(EXTRA_RESULT_ITEM_ID, item.id)
+                        .putExtra(EXTRA_RESULT_APPLY, useWhenDone))
                     finish()
                 }
             }.start()
@@ -945,6 +962,8 @@ class EditorActivity : AppCompatActivity() {
     companion object {
         /** Intent extra: the source is a gallery item; the result is saved as a new copy. */
         const val EXTRA_FROM_ITEM = "from_item"
+        const val EXTRA_RESULT_ITEM_ID = "result_item_id"
+        const val EXTRA_RESULT_APPLY = "result_apply"
         private const val TAG = "EditorActivity"
         private const val MAX_ZOOM = 5f
         private const val MAX_WIDTH = 1080

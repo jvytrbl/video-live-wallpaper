@@ -104,6 +104,19 @@ class MainActivity : AppCompatActivity() {
 
     private var combiner: Combiner? = null
 
+    /** After saving in the editor: select the new wallpaper; "Save & use" asks Home / Lock / Both. */
+    private val editorLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data ?: return@registerForActivityResult
+            val id = data.getStringExtra(EditorActivity.EXTRA_RESULT_ITEM_ID) ?: return@registerForActivityResult
+            selectedId = id
+            refresh()
+            binding.scroll.smoothScrollTo(0, 0)
+            if (data.getBooleanExtra(EditorActivity.EXTRA_RESULT_APPLY, false)) {
+                items.firstOrNull { it.id == id }?.let { showApplySheet(it) }
+            }
+        }
+
     private val previewLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val data = result.data ?: return@registerForActivityResult
@@ -409,7 +422,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openEditor(uri: Uri, fromItem: Boolean) {
-        startActivity(
+        editorLauncher.launch(
             Intent(this, EditorActivity::class.java)
                 .setData(uri)
                 .putExtra(EditorActivity.EXTRA_FROM_ITEM, fromItem)

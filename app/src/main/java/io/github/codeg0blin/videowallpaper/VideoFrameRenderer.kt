@@ -389,6 +389,7 @@ class VideoFrameRenderer {
         GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
         if (status[0] == 0) {
             Log.e(TAG, "Editor program link failed: ${GLES20.glGetProgramInfoLog(program)}")
+            DiagLog.log("renderer: editor shader link failed: ${GLES20.glGetProgramInfoLog(program)?.take(300)}")
             GLES20.glDeleteProgram(program)
             return false
         }
@@ -742,6 +743,7 @@ class VideoFrameRenderer {
         GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
         if (status[0] == 0) {
             Log.e(TAG, "Shader compile failed: ${GLES20.glGetShaderInfoLog(shader)}")
+            DiagLog.log("renderer: shader compile failed: ${GLES20.glGetShaderInfoLog(shader)?.take(300)}")
             GLES20.glDeleteShader(shader)
             return 0
         }
