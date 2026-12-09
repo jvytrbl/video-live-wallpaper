@@ -103,9 +103,28 @@
         android:textColor="@color/text_primary"
         android:textSize="13sp"
         app:cornerRadius="10dp"
-        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintEnd_toStartOf="@id/galleryButton"
+        app:layout_constraintHorizontal_weight="3"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/previewCard"
+        app:strokeColor="@color/accent" />
+
+    <Button
+        android:id="@+id/galleryButton"
+        style="@style/Widget.Material3.Button.OutlinedButton"
+        android:layout_width="0dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="8dp"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:text="@string/gallery_button"
+        android:textColor="@color/text_primary"
+        android:textSize="13sp"
+        app:cornerRadius="10dp"
+        app:layout_constraintBaseline_toBaselineOf="@id/pickButton"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintHorizontal_weight="2"
+        app:layout_constraintStart_toEndOf="@id/pickButton"
         app:strokeColor="@color/accent" />
 
     <!-- Playback speed control -->

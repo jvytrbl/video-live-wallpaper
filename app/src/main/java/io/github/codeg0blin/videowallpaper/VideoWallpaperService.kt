@@ -106,6 +106,49 @@ class VideoWallpaperService : WallpaperService() {
         @Volatile
         private var knownVideoHeight = 0
 
+        // Auto-change: re-checks while the wallpaper stays visible for a
+        // long time (the main check happens each time it becomes visible).
+        private val rotationRunnable = Runnable {
+            if (visible) {
+                if (!maybeRotate()) scheduleRotationCheck()
+            }
+        }
+
+        /**
+         * Switches to the next gallery item if auto-change is on and the
+         * chosen interval has passed. Writing the preference makes every
+         * engine (home, lock, preview) load the new video through
+         * onSharedPreferenceChanged. Returns true if it switched.
+         */
+        private fun maybeRotate(): Boolean {
+            if (isPreview) return false
+            val p = prefs ?: return false
+            val hours = p.getInt(PREF_ROTATE_HOURS, 0)
+            if (hours <= 0) return false
+            val now = System.currentTimeMillis()
+            val last = p.getLong(PREF_LAST_ROTATION_AT, 0L)
+            if (last == 0L || last > now) {
+                // First run, or the clock went backwards: start counting now.
+                p.edit().putLong(PREF_LAST_ROTATION_AT, now).apply()
+                return false
+            }
+            if (now - last < hours * 3_600_000L) return false
+            val next = Library.nextAfterActive(this@VideoWallpaperService) ?: return false
+            DiagLog.log("auto-change: switching wallpaper after ${hours}h")
+            Library.setActive(this@VideoWallpaperService, next)
+            return true
+        }
+
+        private fun scheduleRotationCheck() {
+            mainHandler.removeCallbacks(rotationRunnable)
+            val p = prefs ?: return
+            val hours = p.getInt(PREF_ROTATE_HOURS, 0)
+            if (hours <= 0 || isPreview) return
+            val due = p.getLong(PREF_LAST_ROTATION_AT, 0L) + hours * 3_600_000L
+            val delay = (due - System.currentTimeMillis()).coerceIn(60_000L, hours * 3_600_000L)
+            mainHandler.postDelayed(rotationRunnable, delay)
+        }
+
         // True between onPrepared and releasePlayer(): start() is legal.
         private var playerPrepared = false
 
@@ -306,7 +349,15 @@ class VideoWallpaperService : WallpaperService() {
             renderHandler?.post {
                 if (isVisible) gifPlayer?.start() else gifPlayer?.pause()
             }
-            if (!isVisible) stopWatchdog()
+            if (!isVisible) {
+                stopWatchdog()
+                mainHandler.removeCallbacks(rotationRunnable)
+            } else {
+                // If it's time for the next wallpaper, switching re-prepares
+                // playback via the preference listener; nothing else to do.
+                if (maybeRotate()) return
+                scheduleRotationCheck()
+            }
             if (isVisible && needsReprepare) {
                 // Playback died while hidden: rebuild instead of resuming a
                 // dead player (which is what showed up as a frozen frame
@@ -410,6 +461,9 @@ class VideoWallpaperService : WallpaperService() {
                         }
                     }
                 }
+                PREF_ROTATE_HOURS -> {
+                    if (visible) scheduleRotationCheck()
+                }
                 PREF_VIDEO_URI -> {
                     knownVideoWidth = 0
                     knownVideoHeight = 0
@@ -438,7 +492,11 @@ class VideoWallpaperService : WallpaperService() {
             // action in system settings, storage change, etc.), and without
             // this check a revoked URI fails silently deep inside setDataSource
             // with no way for the user to tell why their wallpaper went blank.
-            val stillGranted = try {
+            // Gallery items live in our own storage (file://) and need no
+            // grant; only legacy picker URIs (content://) are checked.
+            val stillGranted = if (uri.scheme == "file") {
+                java.io.File(uri.path ?: "").exists()
+            } else try {
                 applicationContext.contentResolver.persistedUriPermissions.any {
                     it.uri == uri && it.isReadPermission
                 }
@@ -741,6 +799,10 @@ class VideoWallpaperService : WallpaperService() {
         const val PREF_VIDEO_URI = "selected_video_uri"
         const val PREF_PLAYBACK_SPEED = "playback_speed"
         const val PREF_SCALING_MODE = "scaling_mode"
+        /** Auto-change interval in hours; 0 = off (manual only). */
+        const val PREF_ROTATE_HOURS = "rotate_hours"
+        /** Wall-clock time the wallpaper was last changed (manually or automatically). */
+        const val PREF_LAST_ROTATION_AT = "last_rotation_at"
         const val DEFAULT_SPEED = 1.0f
         const val DEFAULT_SCALING_MODE = MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
     }

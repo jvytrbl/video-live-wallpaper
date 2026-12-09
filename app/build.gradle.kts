@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.codeg0blin.videowallpaper"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.3.0-freezefix2"
+        versionCode = 13
+        versionName = "1.4.0-gallery"
     }
 
     buildTypes {
@@ -48,6 +48,12 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.0")
     implementation("androidx.cardview:cardview:1.0.0")
     implementation("androidx.preference:preference-ktx:1.2.1")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
+
+    // Video editor: trim, crop and compress on-device (fully offline).
+    implementation("androidx.media3:media3-transformer:1.4.1")
+    implementation("androidx.media3:media3-effect:1.4.1")
+    implementation("androidx.media3:media3-common:1.4.1")
 
     testImplementation("junit:junit:4.13.2")
 }

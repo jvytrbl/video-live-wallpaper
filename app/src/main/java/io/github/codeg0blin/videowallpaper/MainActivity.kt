@@ -103,6 +103,10 @@ class MainActivity : AppCompatActivity() {
             pickVideoLauncher.launch(arrayOf("video/*", "image/gif"))
         }
 
+        binding.galleryButton.setOnClickListener {
+            startActivity(Intent(this, GalleryActivity::class.java))
+        }
+
         binding.setWallpaperButton.setOnClickListener {
             launchLiveWallpaperPicker()
         }
@@ -202,49 +206,90 @@ class MainActivity : AppCompatActivity() {
 
     private fun restoreSelection() {
         val saved = prefs.getString(VideoWallpaperService.Companion.PREF_VIDEO_URI, null)
-        if (saved.isNullOrBlank()) return
-
-        val uri = try {
+        val uri = if (saved.isNullOrBlank()) null else try {
             Uri.parse(saved)
         } catch (e: Exception) {
             // Stored value was somehow malformed — treat as no selection
             // rather than crashing on launch.
             null
-        } ?: return
-
-        // Confirm we still hold permission; if not, treat as no selection.
-        val stillGranted = contentResolver.persistedUriPermissions.any {
-            it.uri == uri && it.isReadPermission
         }
-        if (stillGranted) {
+        if (uri == null) {
+            showNoSelection()
+            return
+        }
+
+        // Gallery items are our own files; legacy picks need a persisted grant.
+        val stillAvailable = if (uri.scheme == "file") {
+            java.io.File(uri.path ?: "").exists()
+        } else {
+            contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+        }
+        if (stillAvailable) {
             selectedVideoUri = uri
             showPreview(uri)
+        } else {
+            showNoSelection()
         }
     }
 
+    private fun showNoSelection() {
+        selectedVideoUri = null
+        showingGif = false
+        gifPreview.stop()
+        binding.previewVideo.stopPlayback()
+        previewPlayer = null
+        binding.previewVideo.visibility = View.GONE
+        binding.previewGif.visibility = View.GONE
+        binding.noVideoText.visibility = View.VISIBLE
+        binding.setWallpaperButton.isEnabled = false
+    }
+
     private fun onVideoPicked(uri: Uri) {
-        // Persist permission so the wallpaper service can still read this file
-        // after the picker activity closes, and across device reboots.
-        try {
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } catch (e: SecurityException) {
-            Toast.makeText(this, "Couldn't get permanent access to that file", Toast.LENGTH_LONG).show()
-            return
-        }
-
         if (GifFiles.looksLikeGif(contentResolver, uri)) {
-            // Validate before committing, so a damaged or oversized GIF never
-            // replaces a working selection.
-            loadGifPreview(uri, persistSelection = true)
+            importGif(uri)
             return
         }
+        // Videos go through the editor (trim / crop / compress), which saves
+        // the result into the gallery and makes it the active wallpaper.
+        // onResume() then picks up the new selection.
+        val intent = Intent(this, EditorActivity::class.java)
+            .setData(uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(intent)
+    }
 
-        selectedVideoUri = uri
-        prefs.edit().putString(VideoWallpaperService.Companion.PREF_VIDEO_URI, uri.toString()).apply()
-        showPreview(uri)
+    /**
+     * Copies a GIF into the gallery as-is (GIFs aren't edited), checking it
+     * decodes first so a damaged file never replaces a working wallpaper.
+     */
+    private fun importGif(uri: Uri) {
+        Toast.makeText(this, R.string.importing_gif, Toast.LENGTH_SHORT).show()
+        val app = applicationContext
+        Thread {
+            val item = LibraryItem(Library.newId(), System.currentTimeMillis(), 0L, isGif = true)
+            val ok = try {
+                val bytes = GifFiles.readBytes(app.contentResolver, uri)
+                GifDecoder.parse(bytes) // throws if unusable
+                item.mediaFile(app).writeBytes(bytes)
+                Library.makeThumbnail(app, item)
+                Library.add(app, item)
+                true
+            } catch (e: Throwable) {
+                item.mediaFile(app).delete()
+                item.thumbFile(app).delete()
+                false
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (ok) {
+                    Library.setActive(app, item)
+                    Toast.makeText(this, R.string.gif_added, Toast.LENGTH_SHORT).show()
+                    restoreSelection()
+                } else {
+                    Toast.makeText(this, getString(R.string.error_gif_unusable), Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     // --- Video preview crop ------------------------------------------------
@@ -311,7 +356,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, getString(R.string.error_gif_unusable), Toast.LENGTH_LONG).show()
                     // Give back the permission we took for a file we won't use,
                     // unless it is the file already selected.
-                    if (uri != selectedVideoUri) {
+                    if (uri != selectedVideoUri && uri.scheme == "content") {
                         try {
                             contentResolver.releasePersistableUriPermission(
                                 uri,
@@ -396,6 +441,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val saved = prefs.getString(VideoWallpaperService.Companion.PREF_VIDEO_URI, null)
+        if (saved != selectedVideoUri?.toString()) {
+            // Changed in the editor or gallery while we were away.
+            restoreSelection()
+            return
+        }
         if (showingGif) {
             gifPreview.start()
             return

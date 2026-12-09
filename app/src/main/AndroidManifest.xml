@@ -30,6 +30,15 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name="io.github.codeg0blin.videowallpaper.EditorActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <activity
+            android:name="io.github.codeg0blin.videowallpaper.GalleryActivity"
+            android:exported="false" />
+
         <!-- The live wallpaper service. BIND_WALLPAPER permission is required by the system. -->
         <service
             android:name="io.github.codeg0blin.videowallpaper.VideoWallpaperService"

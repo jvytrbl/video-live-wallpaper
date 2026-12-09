@@ -3,8 +3,8 @@
     <string name="app_name">Video Live Wallpaper</string>
     <string name="wallpaper_description">Plays your chosen video or GIF as a live wallpaper</string>
     <string name="title">Video Live Wallpaper</string>
-    <string name="subtitle">Pick a video or GIF and set it as your wallpaper. Live wallpapers apply to both home and lock screen.</string>
-    <string name="pick_video">Choose Video or GIF</string>
+    <string name="subtitle">Add a video or GIF, trim and position it, and set it as your wallpaper. Applies to home and lock screen.</string>
+    <string name="pick_video">Add Video or GIF</string>
     <string name="no_video_selected">No video or GIF selected</string>
     <string name="set_wallpaper">Set as Wallpaper</string>
     <string name="select_video_first">Please choose a video or GIF first</string>
@@ -18,4 +18,39 @@
     <string name="error_gif_unusable">That GIF couldn\'t be loaded. It may be damaged or too large.</string>
     <string name="version_format">v%1$s</string>
 
+    <!-- Gallery -->
+    <string name="gallery_button">Gallery</string>
+    <string name="gallery_title">Gallery</string>
+    <string name="gallery_hint">Tap to use as wallpaper · Long-press to delete</string>
+    <string name="gallery_empty">Your gallery is empty.\nAdd a video or GIF from the main screen.</string>
+    <string name="thumb_description">Wallpaper thumbnail</string>
+    <string name="badge_current">Current</string>
+    <string name="badge_gif">GIF</string>
+    <string name="wallpaper_changed">Wallpaper changed</string>
+    <string name="delete_title">Delete this wallpaper?</string>
+    <string name="delete_message">It will be removed from the gallery. The original file on your phone is not affected.</string>
+    <string name="delete">Delete</string>
+    <string name="rotate_button_format">Auto-change: %1$s</string>
+    <string name="rotate_off">Off (manual)</string>
+    <plurals name="rotate_every_hours">
+        <item quantity="one">Every hour</item>
+        <item quantity="other">Every %d hours</item>
+    </plurals>
+    <string name="rotate_dialog_title">Change wallpaper automatically</string>
+    <string name="rotate_needs_two">Add at least two wallpapers to the gallery for auto-change to work.</string>
+    <string name="importing_gif">Adding GIF to gallery…</string>
+    <string name="gif_added">GIF added to gallery</string>
+
+    <!-- Editor -->
+    <string name="editor_title">Edit video</string>
+    <string name="editor_hint">Drag to move · Pinch to zoom · Double-tap to reset</string>
+    <string name="trim_label">Trim</string>
+    <string name="trim_value_format">%1$s – %2$s  (%3$.1fs)</string>
+    <string name="optimize_label">Optimize for wallpaper (1080p, 30fps, smaller file)</string>
+    <string name="cancel">Cancel</string>
+    <string name="save_and_use">Save &amp; use as wallpaper</string>
+    <string name="saving">Saving…</string>
+    <string name="saved_to_gallery">Saved to gallery</string>
+    <string name="error_video_unreadable">That video couldn\'t be opened.</string>
+    <string name="error_export_failed">Couldn\'t save the video (%1$s)</string>
 </resources>

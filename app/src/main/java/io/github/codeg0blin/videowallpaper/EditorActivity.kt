@@ -1,0 +1,505 @@
+package io.github.codeg0blin.videowallpaper
+
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.annotation.OptIn
+import androidx.appcompat.app.AppCompatActivity
+import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Crop
+import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import io.github.codeg0blin.videowallpaper.databinding.ActivityEditorBinding
+import java.io.File
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Trim, crop/position and (optionally) compress a picked video, then save
+ * the result into the wallpaper gallery and make it the active wallpaper.
+ *
+ * The preview sits in a frame with the phone screen's exact aspect ratio.
+ * The user drags/pinches the video inside it; whatever is inside the frame
+ * is what gets exported. The export is done on-device by Media3 Transformer
+ * (hardware encoder), fully offline.
+ */
+@OptIn(UnstableApi::class)
+class EditorActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityEditorBinding
+    private lateinit var sourceUri: Uri
+
+    // Source video, in *display* orientation (rotation metadata applied).
+    private var videoW = 0
+    private var videoH = 0
+    private var durationMs = 0L
+
+    // Screen size, used for the crop frame's aspect ratio and output size.
+    private var screenW = 1080
+    private var screenH = 2400
+
+    // Crop state, in source-video pixels: centre of the visible window and
+    // zoom (1 = the video just covers the frame).
+    private var zoom = 1f
+    private var centerX = 0f
+    private var centerY = 0f
+
+    // Trim range.
+    private var trimStartMs = 0L
+    private var trimEndMs = 0L
+
+    private var player: MediaPlayer? = null
+    private var playerSurface: Surface? = null
+    private var playerPrepared = false
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var transformer: Transformer? = null
+    private var outputItem: LibraryItem? = null
+    private val progressHolder = ProgressHolder()
+
+    // Keeps the preview looping inside the trim range.
+    private val loopRunnable = object : Runnable {
+        override fun run() {
+            val p = player
+            if (p != null && playerPrepared) {
+                try {
+                    if (p.currentPosition >= trimEndMs || !p.isPlaying) {
+                        p.seekTo(trimStartMs, MediaPlayer.SEEK_CLOSEST)
+                        if (!p.isPlaying) p.start()
+                    }
+                } catch (e: IllegalStateException) {
+                    // Player mid-teardown; next tick or release handles it.
+                }
+            }
+            handler.postDelayed(this, 40)
+        }
+    }
+
+    private val progressRunnable = object : Runnable {
+        override fun run() {
+            val t = transformer ?: return
+            if (t.getProgress(progressHolder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                binding.progressBar.isIndeterminate = false
+                binding.progressBar.setProgressCompat(progressHolder.progress, true)
+            }
+            handler.postDelayed(this, 200)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityEditorBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        val uri = intent?.data
+        if (uri == null) {
+            finish()
+            return
+        }
+        sourceUri = uri
+
+        if (!readSourceInfo()) {
+            Toast.makeText(this, R.string.error_video_unreadable, Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+        readScreenSize()
+        (binding.cropFrame.layoutParams as ConstraintLayout.LayoutParams).dimensionRatio =
+            "$screenW:$screenH"
+        centerX = videoW / 2f
+        centerY = videoH / 2f
+
+        setupTrim()
+        setupGestures()
+        binding.cropFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyTransform() }
+        binding.editorTexture.surfaceTextureListener = surfaceListener
+
+        binding.cancelButton.setOnClickListener { finish() }
+        binding.saveButton.setOnClickListener { startExport() }
+    }
+
+    /** Reads duration and display-oriented size. Returns false if the file can't be read as video. */
+    private fun readSourceInfo(): Boolean {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(this, sourceUri)
+            val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            durationMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (rot % 180 != 0) {
+                videoW = h; videoH = w
+            } else {
+                videoW = w; videoH = h
+            }
+            videoW > 0 && videoH > 0 && durationMs > 0
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't read video metadata", e)
+            false
+        } finally {
+            try { r.release() } catch (_: Exception) {}
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readScreenSize() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val b = windowManager.maximumWindowMetrics.bounds
+            screenW = b.width(); screenH = b.height()
+        } else {
+            val m = android.util.DisplayMetrics()
+            windowManager.defaultDisplay.getRealMetrics(m)
+            screenW = m.widthPixels; screenH = m.heightPixels
+        }
+        // Always portrait: the wallpaper is set up for a portrait home screen.
+        if (screenW > screenH) screenW = screenH.also { screenH = screenW }
+    }
+
+    // --- Trim ------------------------------------------------------------
+
+    private fun setupTrim() {
+        val slider = binding.trimSlider
+        // Slider works in tenths of a second; valueTo must be a whole number
+        // of steps from valueFrom.
+        val tenths = (durationMs / 100L).toInt()
+        trimStartMs = 0
+        trimEndMs = durationMs
+        if (tenths < 3) {
+            // Too short to trim meaningfully.
+            slider.isEnabled = false
+            slider.valueFrom = 0f
+            slider.valueTo = 1f
+            slider.values = listOf(0f, 1f)
+        } else {
+            slider.valueFrom = 0f
+            slider.valueTo = tenths / 10f
+            slider.stepSize = 0.1f
+            slider.setMinSeparationValue(0.2f)
+            slider.values = listOf(0f, tenths / 10f)
+            slider.addOnChangeListener { s, _, fromUser ->
+                if (!fromUser) return@addOnChangeListener
+                val newStart = (s.values[0] * 1000).roundToInt().toLong()
+                val newEnd = (s.values[1] * 1000).roundToInt().toLong()
+                    .let { if (it >= tenths * 100L) durationMs else it }
+                val startMoved = newStart != trimStartMs
+                trimStartMs = newStart
+                trimEndMs = newEnd
+                updateTrimLabel()
+                // Show the frame being picked: start handle → jump to start,
+                // end handle → jump to just before the end.
+                val target = if (startMoved) trimStartMs else max(trimStartMs, trimEndMs - 300)
+                try {
+                    if (playerPrepared) player?.seekTo(target, MediaPlayer.SEEK_CLOSEST)
+                } catch (_: IllegalStateException) {}
+            }
+        }
+        updateTrimLabel()
+    }
+
+    private fun updateTrimLabel() {
+        val len = (trimEndMs - trimStartMs) / 1000f
+        binding.trimValueText.text = getString(
+            R.string.trim_value_format, formatTime(trimStartMs), formatTime(trimEndMs), len
+        )
+    }
+
+    private fun formatTime(ms: Long): String {
+        val totalTenths = ms / 100
+        val m = totalTenths / 600
+        val s = (totalTenths / 10) % 60
+        val t = totalTenths % 10
+        return "%d:%02d.%d".format(m, s, t)
+    }
+
+    // --- Crop / position -------------------------------------------------
+
+    private fun setupGestures() {
+        val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                zoom = (zoom * detector.scaleFactor).coerceIn(1f, MAX_ZOOM)
+                applyTransform()
+                return true
+            }
+        })
+        val panDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+                val s = currentScale()
+                if (s <= 0f) return false
+                // Dragging the picture right shows more of its left side.
+                centerX += dx / s
+                centerY += dy / s
+                applyTransform()
+                return true
+            }
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                zoom = 1f
+                centerX = videoW / 2f
+                centerY = videoH / 2f
+                applyTransform()
+                return true
+            }
+        })
+        binding.cropFrame.setOnTouchListener { v, event ->
+            if (transformer != null) return@setOnTouchListener true // locked while saving
+            scaleDetector.onTouchEvent(event)
+            panDetector.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP) v.performClick()
+            true
+        }
+    }
+
+    /** Pixels on screen per source-video pixel at the current zoom. */
+    private fun currentScale(): Float {
+        val fw = binding.cropFrame.width.toFloat()
+        val fh = binding.cropFrame.height.toFloat()
+        if (fw <= 0f || fh <= 0f) return 0f
+        return max(fw / videoW, fh / videoH) * zoom
+    }
+
+    /**
+     * The part of the source video inside the frame, in source pixels:
+     * [left, top, width, height]. Also clamps the centre so the frame never
+     * shows past the video's edges.
+     */
+    private fun visibleRegion(): FloatArray? {
+        val fw = binding.cropFrame.width.toFloat()
+        val fh = binding.cropFrame.height.toFloat()
+        if (fw <= 0f || fh <= 0f) return null
+        val r = CropMath.visibleRegion(fw, fh, videoW, videoH, zoom, centerX, centerY)
+        // Store the clamped centre so further drags start from the edge.
+        centerX = r[0] + r[2] / 2f
+        centerY = r[1] + r[3] / 2f
+        return r
+    }
+
+    private fun applyTransform() {
+        val region = visibleRegion() ?: return
+        val fw = binding.cropFrame.width.toFloat()
+        val fh = binding.cropFrame.height.toFloat()
+        val s = currentScale()
+        // TextureView first stretches the video to the view's size; undo
+        // that, scale to the zoomed size, then shift the visible window to
+        // the view's top-left corner.
+        val m = Matrix()
+        m.setScale(videoW * s / fw, videoH * s / fh)
+        m.postTranslate(-region[0] * s, -region[1] * s)
+        binding.editorTexture.setTransform(m)
+        binding.editorTexture.invalidate()
+    }
+
+    // --- Preview player --------------------------------------------------
+
+    private val surfaceListener = object : TextureView.SurfaceTextureListener {
+        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+            startPreview(st)
+        }
+        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+            applyTransform()
+        }
+        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+            releasePreview()
+            return true
+        }
+        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+    }
+
+    private fun startPreview(st: SurfaceTexture) {
+        releasePreview()
+        try {
+            val surface = Surface(st)
+            playerSurface = surface
+            val p = MediaPlayer()
+            player = p
+            p.setDataSource(this, sourceUri)
+            p.setSurface(surface)
+            p.setVolume(0f, 0f)
+            p.setOnPreparedListener {
+                playerPrepared = true
+                binding.saveButton.isEnabled = transformer == null
+                applyTransform()
+                it.seekTo(trimStartMs, MediaPlayer.SEEK_CLOSEST)
+                it.start()
+                handler.removeCallbacks(loopRunnable)
+                handler.post(loopRunnable)
+            }
+            p.setOnErrorListener { _, what, extra ->
+                Log.w(TAG, "Preview error $what/$extra")
+                true
+            }
+            p.prepareAsync()
+        } catch (e: Exception) {
+            Log.w(TAG, "Preview failed", e)
+            Toast.makeText(this, R.string.error_video_unreadable, Toast.LENGTH_LONG).show()
+            finish()
+        }
+    }
+
+    private fun releasePreview() {
+        handler.removeCallbacks(loopRunnable)
+        playerPrepared = false
+        player?.release()
+        player = null
+        playerSurface?.release()
+        playerSurface = null
+    }
+
+    override fun onPause() {
+        super.onPause()
+        try { if (playerPrepared) player?.pause() } catch (_: IllegalStateException) {}
+    }
+
+    override fun onResume() {
+        super.onResume()
+        try { if (playerPrepared) player?.start() } catch (_: IllegalStateException) {}
+    }
+
+    // --- Export ----------------------------------------------------------
+
+    private fun startExport() {
+        val region = visibleRegion() ?: return
+        val (left, top, w, h) = region.toList()
+
+        // Crop, in normalised device coordinates (-1..1, y up).
+        val effects = mutableListOf<Effect>()
+        val optimize = binding.optimizeSwitch.isChecked
+        if (optimize) effects += FrameDropEffect.createDefaultFrameDropEffect(TARGET_FPS)
+        val isFullFrame = w >= videoW - 1 && h >= videoH - 1
+        if (!isFullFrame) {
+            val ndc = CropMath.toNdc(left, top, w, h, videoW, videoH)
+            effects += Crop(ndc[0], ndc[1], ndc[2], ndc[3])
+        }
+        // Output size: the cropped area, capped to 1080 px wide when optimizing
+        // (never upscaled), with even dimensions as encoders require.
+        val (outW, outH) = CropMath.outputSize(w, h, optimize, MAX_WIDTH).toList()
+        effects += Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT)
+
+        val clipping = MediaItem.ClippingConfiguration.Builder()
+            .setStartPositionMs(trimStartMs)
+            .apply { if (trimEndMs < durationMs) setEndPositionMs(trimEndMs) }
+            .build()
+        val mediaItem = MediaItem.Builder()
+            .setUri(sourceUri)
+            .setClippingConfiguration(clipping)
+            .build()
+        val edited = EditedMediaItem.Builder(mediaItem)
+            .setRemoveAudio(true) // wallpapers are silent
+            .setEffects(Effects(emptyList(), effects))
+            .build()
+
+        val item = LibraryItem(
+            id = Library.newId(),
+            createdAt = System.currentTimeMillis(),
+            durationMs = trimEndMs - trimStartMs,
+            isGif = false,
+        )
+        outputItem = item
+
+        val t = Transformer.Builder(this)
+            .setVideoMimeType(MimeTypes.VIDEO_H264)
+            .addListener(exportListener)
+            .build()
+        transformer = t
+
+        setExporting(true)
+        // Free the preview's hardware decoder for the export.
+        releasePreview()
+        DiagLog.log("editor: export ${outW}x$outH, ${item.durationMs}ms, optimize=$optimize")
+        t.start(edited, item.mediaFile(this).absolutePath)
+        handler.post(progressRunnable)
+    }
+
+    private val exportListener = object : Transformer.Listener {
+        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+            handler.removeCallbacks(progressRunnable)
+            transformer = null
+            val item = outputItem ?: return
+            // Thumbnail + index on a background thread; then back to main.
+            Thread {
+                Library.makeThumbnail(this@EditorActivity, item)
+                Library.add(this@EditorActivity, item)
+                Library.setActive(this@EditorActivity, item)
+                handler.post {
+                    DiagLog.log("editor: export done, ${item.mediaFile(this@EditorActivity).length() / 1024} KB")
+                    Toast.makeText(this@EditorActivity, R.string.saved_to_gallery, Toast.LENGTH_SHORT).show()
+                    setResult(RESULT_OK)
+                    finish()
+                }
+            }.start()
+        }
+
+        override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+            handler.removeCallbacks(progressRunnable)
+            transformer = null
+            Log.e(TAG, "Export failed", exportException)
+            DiagLog.log("editor: export failed ${exportException.errorCodeName}: ${exportException.message}")
+            outputItem?.mediaFile(this@EditorActivity)?.delete()
+            outputItem = null
+            setExporting(false)
+            binding.editorTexture.surfaceTexture?.let { startPreview(it) }
+            Toast.makeText(
+                this@EditorActivity,
+                getString(R.string.error_export_failed, exportException.errorCodeName),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun setExporting(exporting: Boolean) {
+        binding.saveButton.isEnabled = !exporting && playerPrepared
+        binding.saveButton.setText(if (exporting) R.string.saving else R.string.save_and_use)
+        binding.optimizeSwitch.isEnabled = !exporting
+        binding.trimSlider.isEnabled = !exporting && durationMs >= 300
+        binding.cropFrame.isEnabled = !exporting
+        binding.progressBar.visibility = if (exporting) View.VISIBLE else View.INVISIBLE
+        binding.progressBar.isIndeterminate = true
+        if (exporting) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
+        // Leaving mid-export: stop and discard the partial file.
+        transformer?.let {
+            it.cancel()
+            outputItem?.mediaFile(this)?.delete()
+        }
+        transformer = null
+        releasePreview()
+    }
+
+    companion object {
+        private const val TAG = "EditorActivity"
+        private const val MAX_ZOOM = 5f
+        private const val MAX_WIDTH = 1080
+        private const val TARGET_FPS = 30f
+    }
+}
