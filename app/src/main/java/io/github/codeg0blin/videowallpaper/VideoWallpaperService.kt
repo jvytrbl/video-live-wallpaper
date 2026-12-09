@@ -1,5 +1,9 @@
 package io.github.codeg0blin.videowallpaper
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.media.MediaPlayer
 import android.media.PlaybackParams
@@ -11,6 +15,7 @@ import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.SurfaceHolder
+import androidx.core.content.ContextCompat
 import androidx.preference.PreferenceManager
 import java.io.IOException
 
@@ -149,6 +154,65 @@ class VideoWallpaperService : WallpaperService() {
             mainHandler.postDelayed(rotationRunnable, delay)
         }
 
+        // --- Play on unlock ------------------------------------------------
+        // In this mode the video plays once when the screen turns on and once
+        // more when the phone is unlocked, then rests on its last frame.
+        private var pendingPlay = false      // a trigger arrived while hidden/unready
+        private var resumeOnVisible = false  // hidden in the middle of a play
+        private var lastPlayOnceAt = 0L
+
+        private fun unlockMode(): Boolean =
+            prefs?.getString(PREF_PLAY_MODE, MODE_LOOP) == MODE_UNLOCK
+
+        private val screenReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (!unlockMode()) return
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> pendingPlay = true
+                    Intent.ACTION_SCREEN_ON -> {
+                        pendingPlay = true
+                        if (visible) playOnce("screen on")
+                    }
+                    Intent.ACTION_USER_PRESENT -> {
+                        // Face/fingerprint unlock often lands right after
+                        // screen-on: don't restart a play that just began.
+                        val recent = SystemClock.uptimeMillis() - lastPlayOnceAt < 1500
+                        if (weBelieveStarted && recent) return
+                        pendingPlay = true
+                        if (visible) playOnce("unlock")
+                    }
+                }
+            }
+        }
+
+        /** Plays the clip once from the start (unlock mode). */
+        private fun playOnce(reason: String) {
+            val p = mediaPlayer
+            if (p == null || !playerPrepared || !visible) {
+                pendingPlay = true
+                return
+            }
+            val now = SystemClock.uptimeMillis()
+            if (now - lastPlayOnceAt < 500) return
+            lastPlayOnceAt = now
+            pendingPlay = false
+            resumeOnVisible = false
+            try {
+                p.seekTo(0)
+                p.start()
+                weBelieveStarted = true
+                val speed = prefs?.getFloat(PREF_PLAYBACK_SPEED, DEFAULT_SPEED) ?: DEFAULT_SPEED
+                if (speed != appliedSpeed) {
+                    p.playbackParams = PlaybackParams().setSpeed(speed)
+                    appliedSpeed = speed
+                }
+                DiagLog.log("play once ($reason)")
+                startWatchdog()
+            } catch (e: IllegalStateException) {
+                DiagLog.log("play once failed: ${e.message}")
+            }
+        }
+
         // True between onPrepared and releasePlayer(): start() is legal.
         private var playerPrepared = false
 
@@ -175,7 +239,7 @@ class VideoWallpaperService : WallpaperService() {
                 val player = mediaPlayer
                 if (player != null && playerPrepared && playerUsesRenderer) {
                     val now = SystemClock.uptimeMillis()
-                    if (!weBelieveStarted) {
+                    if (!weBelieveStarted && !unlockMode()) {
                         // Visible but not playing — the exact state of a
                         // frozen, squashed frame. Kick the player again.
                         DiagLog.log("watchdog: visible but player not started — starting")
@@ -183,7 +247,8 @@ class VideoWallpaperService : WallpaperService() {
                         applySpeed(player, speed)
                     }
                     val stalledFor = now - lastFrameAtMs
-                    if (stalledFor > STALL_TIMEOUT_MS) {
+                    // A clip resting on its last frame (unlock mode) is not a stall.
+                    if (stalledFor > STALL_TIMEOUT_MS && weBelieveStarted) {
                         rebuildsWithoutFrames++
                         if (rebuildsWithoutFrames >= 3) {
                             DiagLog.log("watchdog: no frame for ${stalledFor}ms after " +
@@ -288,6 +353,13 @@ class VideoWallpaperService : WallpaperService() {
             prefs?.registerOnSharedPreferenceChangeListener(this)
             DiagLog.init(this@VideoWallpaperService)
             DiagLog.log("engine created (preview=$isPreview)")
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(
+                this@VideoWallpaperService, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
@@ -367,6 +439,25 @@ class VideoWallpaperService : WallpaperService() {
                 return
             }
             val player = mediaPlayer ?: return
+            if (unlockMode()) {
+                if (isVisible) {
+                    when {
+                        pendingPlay -> playOnce("visible")
+                        resumeOnVisible -> try {
+                            // Hidden mid-play (e.g. opened an app): finish the play.
+                            player.start()
+                            weBelieveStarted = true
+                            resumeOnVisible = false
+                            startWatchdog()
+                        } catch (e: IllegalStateException) { }
+                    }
+                } else if (weBelieveStarted) {
+                    try { player.pause() } catch (e: IllegalStateException) { }
+                    weBelieveStarted = false
+                    resumeOnVisible = true
+                }
+                return
+            }
             // Route through applySpeed rather than calling start()/pause()
             // directly here. Having two independent call sites (this one and
             // the one inside preparePlayer's onPreparedListener) both touching
@@ -405,6 +496,11 @@ class VideoWallpaperService : WallpaperService() {
         override fun onDestroy() {
             super.onDestroy()
             DiagLog.log("engine destroyed (preview=$isPreview)")
+            try {
+                unregisterReceiver(screenReceiver)
+            } catch (e: IllegalArgumentException) {
+                // Not registered.
+            }
             prefs?.unregisterOnSharedPreferenceChangeListener(this)
             mainHandler.removeCallbacksAndMessages(null)
             releasePlayer()
@@ -460,6 +556,9 @@ class VideoWallpaperService : WallpaperService() {
                             if (gifPlayer != null) drawFrameRunnable.run()
                         }
                     }
+                }
+                PREF_PLAY_MODE -> {
+                    preparePlayer(holder)
                 }
                 PREF_ROTATE_HOURS -> {
                     if (visible) scheduleRotationCheck()
@@ -540,7 +639,15 @@ class VideoWallpaperService : WallpaperService() {
                     Log.w(TAG, "Renderer not ready — falling back to raw surface (no crop/fit)")
                     player.setSurface(holder.surface)
                 }
-                player.isLooping = true
+                val playOnceMode = unlockMode()
+                player.isLooping = !playOnceMode
+                if (playOnceMode) {
+                    // Finished: MediaPlayer holds the last frame on screen.
+                    player.setOnCompletionListener {
+                        weBelieveStarted = false
+                        resumeOnVisible = false
+                    }
+                }
                 player.setVolume(0f, 0f) // wallpapers should be silent
                 player.setOnVideoSizeChangedListener { _, w, h ->
                     if (w > 0 && h > 0) {
@@ -559,9 +666,15 @@ class VideoWallpaperService : WallpaperService() {
                     // once frames actually flow, not here — a file that
                     // prepares fine but errors on every frame must still
                     // count toward the retry limit.
-                    applySpeed(it, speed)
+                    if (playOnceMode) {
+                        // Show the (new) clip once now if visible, else on the next trigger.
+                        lastPlayOnceAt = 0L
+                        if (visible) playOnce("prepared") else pendingPlay = true
+                    } else {
+                        applySpeed(it, speed)
+                        if (visible) startWatchdog()
+                    }
                     startDrawLoopIfVisible()
-                    if (visible) startWatchdog()
                 }
                 player.setOnErrorListener { _, what, extra ->
                     Log.e(TAG, "MediaPlayer error: what=$what extra=$extra")
@@ -684,6 +797,9 @@ class VideoWallpaperService : WallpaperService() {
             // start()/pause() before onPrepared is illegal (error -38);
             // onPrepared calls this again once the player is ready.
             if (!playerPrepared) return
+            // Unlock mode: only playOnce() starts playback; a speed change
+            // while resting must not set the clip running.
+            if (visible && !weBelieveStarted && unlockMode()) return
             try {
                 if (visible) {
                     if (!weBelieveStarted) {
@@ -784,6 +900,7 @@ class VideoWallpaperService : WallpaperService() {
             mediaPlayer = null
             playerUsesRenderer = false
             playerPrepared = false
+            resumeOnVisible = false
             weBelieveStarted = false
             appliedSpeed = 1.0f
         }
@@ -803,6 +920,10 @@ class VideoWallpaperService : WallpaperService() {
         const val PREF_ROTATE_HOURS = "rotate_hours"
         /** Wall-clock time the wallpaper was last changed (manually or automatically). */
         const val PREF_LAST_ROTATION_AT = "last_rotation_at"
+        /** [MODE_LOOP] (default) or [MODE_UNLOCK] (play once on screen-on and unlock). */
+        const val PREF_PLAY_MODE = "play_mode"
+        const val MODE_LOOP = "loop"
+        const val MODE_UNLOCK = "unlock"
         const val DEFAULT_SPEED = 1.0f
         const val DEFAULT_SCALING_MODE = MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
     }

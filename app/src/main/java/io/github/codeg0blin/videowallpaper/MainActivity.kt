@@ -339,11 +339,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onPicked(uri: Uri) {
-        if (GifFiles.looksLikeGif(contentResolver, uri)) importGif(uri) else openEditor(uri, fromItem = false)
+        if (GifFiles.looksLikeGif(contentResolver, uri)) askGifDestination(uri) else openEditor(uri, fromItem = false)
+    }
+
+    /** GIFs skip the editor, so ask here: just add, or add and use. */
+    private fun askGifDestination(uri: Uri) = sheet(R.layout.sheet_options) { v, d ->
+        v.findViewById<TextView>(R.id.sheetTitle).setText(R.string.gif_sheet_title)
+        val list = v.findViewById<ViewGroup>(R.id.optionList)
+        for ((label, useNow) in listOf(R.string.add_to_gallery to false, R.string.add_and_use to true)) {
+            val row = layoutInflater.inflate(R.layout.sheet_row, list, false) as TextView
+            row.setText(label)
+            if (useNow) row.setBackgroundResource(R.drawable.bg_accent_glass)
+            row.setOnClickListener { d.dismiss(); importGif(uri, useNow) }
+            list.addView(row)
+        }
     }
 
     /** GIFs aren't edited: validated, then copied into the gallery as-is. */
-    private fun importGif(uri: Uri) {
+    private fun importGif(uri: Uri, useNow: Boolean) {
         Toast.makeText(this, R.string.importing_gif, Toast.LENGTH_SHORT).show()
         val app = applicationContext
         io.execute {
@@ -363,8 +376,8 @@ class MainActivity : AppCompatActivity() {
             main.post {
                 if (isDestroyed) return@post
                 if (ok) {
-                    Library.setActive(app, item)
-                    Toast.makeText(this, R.string.gif_added, Toast.LENGTH_SHORT).show()
+                    if (useNow) Library.setActive(app, item)
+                    Toast.makeText(this, if (useNow) R.string.gif_added else R.string.added_to_gallery, Toast.LENGTH_SHORT).show()
                     refresh()
                 } else {
                     Toast.makeText(this, R.string.error_gif_unusable, Toast.LENGTH_LONG).show()
@@ -474,6 +487,17 @@ class MainActivity : AppCompatActivity() {
             val m = if (id == R.id.cropFitButton) MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT
             else MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
             prefs.edit().putInt(VideoWallpaperService.PREF_SCALING_MODE, m).apply()
+        }
+        val modeGroup = v.findViewById<MaterialButtonToggleGroup>(R.id.playModeGroup)
+        val unlock = prefs.getString(VideoWallpaperService.PREF_PLAY_MODE, VideoWallpaperService.MODE_LOOP) ==
+                VideoWallpaperService.MODE_UNLOCK
+        modeGroup.check(if (unlock) R.id.modeUnlockButton else R.id.modeLoopButton)
+        modeGroup.addOnButtonCheckedListener { _, id, checked ->
+            if (!checked) return@addOnButtonCheckedListener
+            prefs.edit().putString(
+                VideoWallpaperService.PREF_PLAY_MODE,
+                if (id == R.id.modeUnlockButton) VideoWallpaperService.MODE_UNLOCK else VideoWallpaperService.MODE_LOOP
+            ).apply()
         }
         v.findViewById<View>(R.id.shareLogRow).setOnClickListener { d.dismiss(); shareDiagnosticLog() }
         v.findViewById<TextView>(R.id.aboutText).text = getString(R.string.about_format, appVersionName())

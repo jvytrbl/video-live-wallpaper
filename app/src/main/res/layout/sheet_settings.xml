@@ -23,6 +23,35 @@
         style="@style/SheetNote"
         android:layout_marginTop="0dp"
         android:layout_marginBottom="8dp"
+        android:text="@string/playback_mode_label" />
+
+    <com.google.android.material.button.MaterialButtonToggleGroup
+        android:id="@+id/playModeGroup"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:selectionRequired="true"
+        app:singleSelection="true">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/modeLoopButton"
+            style="@style/GlassToggle"
+            android:text="@string/mode_loop" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/modeUnlockButton"
+            style="@style/GlassToggle"
+            android:text="@string/mode_unlock" />
+    </com.google.android.material.button.MaterialButtonToggleGroup>
+
+    <TextView
+        style="@style/SheetNote"
+        android:layout_marginBottom="14dp"
+        android:text="@string/mode_unlock_note" />
+
+    <TextView
+        style="@style/SheetNote"
+        android:layout_marginTop="0dp"
+        android:layout_marginBottom="8dp"
         android:text="@string/crop_label_settings" />
 
     <com.google.android.material.button.MaterialButtonToggleGroup
@@ -48,6 +77,10 @@
         style="@style/SheetRow"
         android:layout_marginTop="14dp"
         android:text="@string/share_log" />
+
+    <TextView
+        style="@style/SheetNote"
+        android:text="@string/tile_hint" />
 
     <TextView
         android:id="@+id/aboutText"

@@ -184,7 +184,8 @@ class EditorActivity : AppCompatActivity() {
         binding.editorTexture.surfaceTextureListener = surfaceListener
 
         binding.cancelButton.setOnClickListener { finish() }
-        binding.saveButton.setOnClickListener { startExport() }
+        binding.saveButton.setOnClickListener { startExport(useNow = true) }
+        binding.galleryButton.setOnClickListener { startExport(useNow = false) }
     }
 
     /** Reads duration and display-oriented size. Returns false if the file can't be read as video. */
@@ -587,6 +588,7 @@ class EditorActivity : AppCompatActivity() {
             p.setOnPreparedListener {
                 playerPrepared = true
                 binding.saveButton.isEnabled = transformer == null
+                binding.galleryButton.isEnabled = transformer == null
                 applyTransform()
                 it.seekTo(trimStartMs, MediaPlayer.SEEK_CLOSEST)
                 it.start()
@@ -624,7 +626,11 @@ class EditorActivity : AppCompatActivity() {
 
     // --- Export ----------------------------------------------------------
 
-    private fun startExport() {
+    /** Whether the finished export becomes the wallpaper or only joins the gallery. */
+    private var useWhenDone = true
+
+    private fun startExport(useNow: Boolean) {
+        useWhenDone = useNow
         val region = visibleRegion() ?: return
         val (left, top, w, h) = region.toList()
 
@@ -695,11 +701,15 @@ class EditorActivity : AppCompatActivity() {
             Thread {
                 Library.makeThumbnail(this@EditorActivity, item)
                 Library.add(this@EditorActivity, item)
-                Library.setActive(this@EditorActivity, item)
+                if (useWhenDone) Library.setActive(this@EditorActivity, item)
                 handler.post {
                     DiagLog.log("editor: export done, ${item.mediaFile(this@EditorActivity).length() / 1024} KB")
                     Toast.makeText(this@EditorActivity,
-                        if (fromItem) R.string.saved_as_copy else R.string.saved_to_gallery, Toast.LENGTH_SHORT).show()
+                        when {
+                            !useWhenDone -> R.string.added_to_gallery
+                            fromItem -> R.string.saved_as_copy
+                            else -> R.string.saved_to_gallery
+                        }, Toast.LENGTH_SHORT).show()
                     setResult(RESULT_OK)
                     finish()
                 }
@@ -725,7 +735,10 @@ class EditorActivity : AppCompatActivity() {
 
     private fun setExporting(exporting: Boolean) {
         binding.saveButton.isEnabled = !exporting && playerPrepared
-        binding.saveButton.setText(if (exporting) R.string.saving else R.string.save_and_use)
+        binding.galleryButton.isEnabled = !exporting && playerPrepared
+        // Show "Saving…" on whichever button was pressed.
+        binding.saveButton.setText(if (exporting && useWhenDone) R.string.saving else R.string.save_and_use)
+        binding.galleryButton.setText(if (exporting && !useWhenDone) R.string.saving else R.string.add_to_gallery)
         binding.optimizeSwitch.isEnabled = !exporting
         binding.trimSlider.isEnabled = !exporting && durationMs >= 300
         binding.tabGroup.isEnabled = !exporting

@@ -35,6 +35,18 @@
             android:exported="false"
             android:screenOrientation="portrait" />
 
+        <!-- Quick Settings tile: "Next wallpaper". -->
+        <service
+            android:name="io.github.codeg0blin.videowallpaper.NextWallpaperTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_next"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- The live wallpaper service. BIND_WALLPAPER permission is required by the system. -->
         <service
             android:name="io.github.codeg0blin.videowallpaper.VideoWallpaperService"

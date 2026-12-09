@@ -39,7 +39,7 @@
     <string name="rotate_dialog_title">Change wallpaper automatically</string>
     <string name="rotate_needs_two">Add at least two wallpapers to the gallery for auto-change to work.</string>
     <string name="importing_gif">Adding GIF to gallery…</string>
-    <string name="gif_added">GIF added to gallery</string>
+    <string name="gif_added">GIF added and set as wallpaper</string>
 
     <!-- Editor -->
     <string name="editor_title">Edit video</string>
@@ -52,7 +52,7 @@
     <string name="trim_value_format">%1$s – %2$s  (%3$.1fs)</string>
     <string name="optimize_label">Optimize for wallpaper (1080p, 30fps, smaller file)</string>
     <string name="cancel">Cancel</string>
-    <string name="save_and_use">Save &amp; use as wallpaper</string>
+    <string name="save_and_use">Save &amp; use</string>
     <string name="saving">Saving…</string>
     <string name="saved_to_gallery">Saved to gallery</string>
     <string name="error_video_unreadable">That video couldn\'t be opened.</string>
@@ -89,4 +89,18 @@
     <string name="add_first">Add a video first</string>
     <string name="saved_as_copy">Saved as a new wallpaper · original kept</string>
     <string name="intensity">Intensity</string>
+    <!-- Play on unlock + tile -->
+    <string name="playback_mode_label">Playback</string>
+    <string name="mode_loop">Loop</string>
+    <string name="mode_unlock">Play on unlock</string>
+    <string name="mode_unlock_note">Plays once when the screen turns on and once after unlocking, then rests on the last frame. GIFs keep looping.</string>
+    <string name="tile_label">Next wallpaper</string>
+    <string name="tile_position">%1$d of %2$d</string>
+    <string name="tile_needs_two">Add at least two wallpapers in LivePaper first</string>
+    <string name="tile_needs_two_short">Needs 2+ wallpapers</string>
+    <string name="tile_hint">Tip: add the \"Next wallpaper\" tile to Quick Settings to switch from the swipe-down panel.</string>
+    <string name="add_to_gallery">Add to gallery</string>
+    <string name="add_and_use">Add &amp; use as wallpaper</string>
+    <string name="added_to_gallery">Added to gallery</string>
+    <string name="gif_sheet_title">Add this GIF</string>
 </resources>
