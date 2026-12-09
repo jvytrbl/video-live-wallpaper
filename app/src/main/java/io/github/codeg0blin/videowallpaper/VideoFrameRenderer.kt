@@ -303,6 +303,10 @@ class VideoFrameRenderer {
     private var editorTextureHandle = -1
     private var editorTexMatrixHandle = -1
     private val editorUniformHandles = IntArray(ColorGrade.UNIFORM_NAMES.size) { -1 }
+    private var editorSharpenHandle = -1
+    private var editorDenoiseHandle = -1
+    private var editorDebandHandle = -1
+    private var editorTexelHandle = -1
 
     /**
      * Draws the newest video frame for the editor: the part of the picture
@@ -314,6 +318,9 @@ class VideoFrameRenderer {
         viewportWidth: Int, viewportHeight: Int,
         left: Float, top: Float, width: Float, height: Float,
         grade: ColorGrade,
+        enhance: Enhance = Enhance(),
+        texelX: Float = 0f,
+        texelY: Float = 0f,
     ) {
         if (videoSurfaceTexture == null) return
         if (editorProgram == 0 && !createEditorProgram()) return
@@ -330,6 +337,10 @@ class VideoFrameRenderer {
         GLES20.glUniformMatrix4fv(editorTexMatrixHandle, 1, false, texMatrix, 0)
         val values = grade.uniformValues()
         for (i in values.indices) GLES20.glUniform1f(editorUniformHandles[i], values[i])
+        GLES20.glUniform1f(editorSharpenHandle, enhance.sharpen)
+        GLES20.glUniform1f(editorDenoiseHandle, enhance.denoise)
+        GLES20.glUniform1f(editorDebandHandle, enhance.deband)
+        GLES20.glUniform2f(editorTexelHandle, texelX, texelY)
 
         val buffer = vertexBuffer ?: return
         buffer.position(0)
@@ -377,6 +388,10 @@ class VideoFrameRenderer {
         ColorGrade.UNIFORM_NAMES.forEachIndexed { i, n ->
             editorUniformHandles[i] = GLES20.glGetUniformLocation(program, n)
         }
+        editorSharpenHandle = GLES20.glGetUniformLocation(program, "uSharpen")
+        editorDenoiseHandle = GLES20.glGetUniformLocation(program, "uDenoise")
+        editorDebandHandle = GLES20.glGetUniformLocation(program, "uDeband")
+        editorTexelHandle = GLES20.glGetUniformLocation(program, "uTexel")
         return true
     }
 
@@ -1044,10 +1059,10 @@ class VideoFrameRenderer {
             varying vec2 vTexCoord;
             varying vec2 vPos;
             uniform samplerExternalOES uTexture;
-        """ + ColorGrade.GLSL + """
+            #define SAMPLE(p) texture2D(uTexture, p).rgb
+        """ + Enhance.GLSL + ColorGrade.GLSL + """
             void main() {
-                vec4 s = texture2D(uTexture, vTexCoord);
-                gl_FragColor = vec4(grade(s.rgb, vPos), 1.0);
+                gl_FragColor = vec4(grade(enhance(vTexCoord), vPos), 1.0);
             }
         """
 

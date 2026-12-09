@@ -102,6 +102,14 @@ class EditorActivity : AppCompatActivity() {
     private var preset = ColorGrade.Preset.NONE
     private var intensity = 1f
     private var offsets = ColorGrade()
+
+    // Enhance tab: classic quality fixes (preview and export share the shader).
+    @Volatile private var enhance = Enhance()
+    private var autoOn = false
+    private var autoGrade: ColorGrade? = null
+    // One source pixel in texture coordinates (coded, unrotated size).
+    private var texelX = 0f
+    private var texelY = 0f
     private var fromItem = false
     private val filterTiles = mutableListOf<Pair<ColorGrade.Preset, View>>()
     @Volatile private var comparing = false
@@ -112,7 +120,8 @@ class EditorActivity : AppCompatActivity() {
         val reg = regionNorm
         if (viewW > 0 && viewH > 0) {
             r.drawEditorFrame(viewW, viewH, reg[0], reg[1], reg[2], reg[3],
-                if (comparing) ColorGrade() else grade)
+                if (comparing) ColorGrade() else grade,
+                if (comparing) Enhance() else enhance, texelX, texelY)
         }
     }
     private val handler = Handler(Looper.getMainLooper())
@@ -180,6 +189,7 @@ class EditorActivity : AppCompatActivity() {
         setupTabs()
         setupFilters()
         setupAdjust()
+        setupEnhance()
         binding.cropFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyTransform() }
         binding.editorTexture.surfaceTextureListener = surfaceListener
 
@@ -197,6 +207,7 @@ class EditorActivity : AppCompatActivity() {
             val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             durationMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (w > 0 && h > 0) { texelX = 1f / w; texelY = 1f / h }
             if (rot % 180 != 0) {
                 videoW = h; videoH = w
             } else {
@@ -374,6 +385,66 @@ class EditorActivity : AppCompatActivity() {
             binding.trimPanel.visibility = if (id == binding.tabTrim.id) View.VISIBLE else View.GONE
             binding.filtersPanel.visibility = if (id == binding.tabFilters.id) View.VISIBLE else View.GONE
             binding.adjustPanel.visibility = if (id == binding.tabAdjust.id) View.VISIBLE else View.GONE
+            binding.enhancePanel.visibility = if (id == binding.tabEnhance.id) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun setupEnhance() {
+        fun slider(sl: com.google.android.material.slider.Slider, label: android.widget.TextView, set: (Float) -> Unit) {
+            sl.addOnChangeListener { _, v, fromUser ->
+                label.text = v.roundToInt().toString()
+                if (!fromUser) return@addOnChangeListener
+                set(v / 100f)
+                requestRender()
+            }
+        }
+        slider(binding.sharpenSlider, binding.sharpenValue) { enhance = enhance.copy(sharpen = it) }
+        slider(binding.denoiseSlider, binding.denoiseValue) { enhance = enhance.copy(denoise = it) }
+        binding.debandSwitch.setOnCheckedChangeListener { _, on ->
+            enhance = enhance.copy(deband = if (on) 1f else 0f)
+            requestRender()
+        }
+        binding.autoEnhanceSwitch.setOnCheckedChangeListener { sw, on ->
+            autoOn = on
+            if (!on || autoGrade != null) {
+                recomputeGrade()
+                return@setOnCheckedChangeListener
+            }
+            // First time: analyse three frames (start, middle, end) in the background.
+            sw.isEnabled = false
+            Toast.makeText(this, R.string.analyzing, Toast.LENGTH_SHORT).show()
+            Thread {
+                val g = analyseForAuto()
+                handler.post {
+                    if (isDestroyed) return@post
+                    autoGrade = g
+                    sw.isEnabled = transformer == null
+                    DiagLog.log("editor: auto-enhance $g")
+                    recomputeGrade()
+                }
+            }.start()
+        }
+    }
+
+    private fun analyseForAuto(): ColorGrade {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(this, sourceUri)
+            val pixels = ArrayList<Int>()
+            for (f in listOf(0.1, 0.5, 0.9)) {
+                val t = (trimStartMs + (trimEndMs - trimStartMs) * f).toLong() * 1000L
+                val frame = r.getFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
+                val small = android.graphics.Bitmap.createScaledBitmap(
+                    frame, 64, (64L * frame.height / frame.width).toInt().coerceAtLeast(1), true)
+                val px = IntArray(small.width * small.height)
+                small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
+                px.forEach { pixels.add(it) }
+            }
+            Enhance.autoGrade(pixels.toIntArray())
+        } catch (e: Exception) {
+            ColorGrade()
+        } finally {
+            try { r.release() } catch (_: Exception) {}
         }
     }
 
@@ -392,19 +463,25 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun recomputeGrade() {
-        grade = preset.grade.scaled(intensity) + offsets
+        var g = preset.grade.scaled(intensity) + offsets
+        if (autoOn) autoGrade?.let { g += it }
+        grade = g
         requestRender()
     }
 
-    /** Name for the saved look, e.g. "Noir 60%", "Noir + tweaks", "Custom". */
+    /** Name for the saved look, e.g. "Noir 60%", "Noir + tweaks · Enhanced", "Custom". */
     private fun lookName(): String? {
-        if (grade.isIdentity) return null
-        val tweaked = !offsets.isIdentity
-        if (preset == ColorGrade.Preset.NONE) return "Custom"
-        var n = preset.label
-        if (intensity < 0.995f) n += " ${(intensity * 100).roundToInt()}%"
-        if (tweaked) n += " + tweaks"
-        return n
+        val parts = mutableListOf<String>()
+        if (preset != ColorGrade.Preset.NONE) {
+            var n = preset.label
+            if (intensity < 0.995f) n += " ${(intensity * 100).roundToInt()}%"
+            if (!offsets.isIdentity) n += " + tweaks"
+            parts += n
+        } else if (!offsets.isIdentity) {
+            parts += "Custom"
+        }
+        if (autoOn || !enhance.isIdentity) parts += getString(R.string.look_enhanced)
+        return if (parts.isEmpty()) null else parts.joinToString(" · ")
     }
 
     private fun setupFilters() {
@@ -638,6 +715,9 @@ class EditorActivity : AppCompatActivity() {
         val effects = mutableListOf<Effect>()
         val optimize = binding.optimizeSwitch.isChecked
         if (optimize) effects += FrameDropEffect.createDefaultFrameDropEffect(TARGET_FPS)
+        // Enhance runs on the full source picture (before the crop), like the preview.
+        val enh = enhance
+        if (!enh.isIdentity) effects += EnhanceEffect(enh)
         val isFullFrame = w >= videoW - 1 && h >= videoH - 1
         if (!isFullFrame) {
             val ndc = CropMath.toNdc(left, top, w, h, videoW, videoH)
@@ -682,7 +762,7 @@ class EditorActivity : AppCompatActivity() {
         setExporting(true)
         // Free the preview's hardware decoder for the export.
         releasePlayer()
-        DiagLog.log("editor: export ${outW}x$outH, ${item.durationMs}ms, optimize=$optimize, look=$look")
+        DiagLog.log("editor: export ${outW}x$outH, ${item.durationMs}ms, optimize=$optimize, look=$look, enhance=$enh")
         // HDR phone videos are tone-mapped to SDR: wallpapers don't need HDR,
         // and the color look is designed for (and previewed in) SDR.
         val composition = Composition.Builder(EditedMediaItemSequence(edited))
@@ -745,6 +825,10 @@ class EditorActivity : AppCompatActivity() {
         binding.adjustSlider.isEnabled = !exporting
         binding.resetAdjustButton.isEnabled = !exporting
         binding.intensitySlider.isEnabled = !exporting
+        binding.sharpenSlider.isEnabled = !exporting
+        binding.denoiseSlider.isEnabled = !exporting
+        binding.debandSwitch.isEnabled = !exporting
+        binding.autoEnhanceSwitch.isEnabled = !exporting
         for (g in listOf(binding.filterRow, binding.adjustChips)) {
             for (i in 0 until g.childCount) g.getChildAt(i).isEnabled = !exporting
         }

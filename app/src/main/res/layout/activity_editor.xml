@@ -94,6 +94,11 @@
             android:layout_height="36dp"
             android:layout_weight="1"
             android:insetTop="0dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            android:maxLines="1"
             android:insetBottom="0dp"
             android:text="@string/tab_trim"
             
@@ -108,6 +113,11 @@
             android:layout_height="36dp"
             android:layout_weight="1"
             android:insetTop="0dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            android:maxLines="1"
             android:insetBottom="0dp"
             android:text="@string/tab_filters"
             
@@ -122,11 +132,33 @@
             android:layout_height="36dp"
             android:layout_weight="1"
             android:insetTop="0dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            android:maxLines="1"
             android:insetBottom="0dp"
             android:text="@string/tab_adjust"
             
             android:textSize="12sp"
             
+            app:strokeWidth="0dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tabEnhance"
+            style="@style/GlassToggle"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:insetTop="0dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            android:maxLines="1"
+            android:insetBottom="0dp"
+            android:text="@string/tab_enhance"
+            android:textSize="12sp"
             app:strokeWidth="0dp" />
     </com.google.android.material.button.MaterialButtonToggleGroup>
 
@@ -309,6 +341,117 @@
                 android:text="@string/reset_adjustments"
                 android:textColor="#D4CCFF"
                 android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/enhancePanel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/autoEnhanceSwitch"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="12dp"
+                    android:layout_weight="1"
+                    android:text="@string/auto_enhance"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13sp" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/debandSwitch"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/fix_banding"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="72dp"
+                    android:layout_height="wrap_content"
+                    android:labelFor="@id/sharpenSlider"
+                    android:text="@string/sharpen"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.slider.Slider
+                    android:id="@+id/sharpenSlider"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:stepSize="1"
+                    android:value="0"
+                    android:valueFrom="0"
+                    android:valueTo="100"
+                    app:labelBehavior="gone"
+                    app:thumbColor="#FFFFFF"
+                    app:tickVisible="false"
+                    app:trackColorActive="#B3A99CFF"
+                    app:trackColorInactive="#33FFFFFF" />
+
+                <TextView
+                    android:id="@+id/sharpenValue"
+                    android:layout_width="36dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="end"
+                    android:text="0"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="72dp"
+                    android:layout_height="wrap_content"
+                    android:labelFor="@id/denoiseSlider"
+                    android:text="@string/denoise"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.slider.Slider
+                    android:id="@+id/denoiseSlider"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:stepSize="1"
+                    android:value="0"
+                    android:valueFrom="0"
+                    android:valueTo="100"
+                    app:labelBehavior="gone"
+                    app:thumbColor="#FFFFFF"
+                    app:tickVisible="false"
+                    app:trackColorActive="#B3A99CFF"
+                    app:trackColorInactive="#33FFFFFF" />
+
+                <TextView
+                    android:id="@+id/denoiseValue"
+                    android:layout_width="36dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="end"
+                    android:text="0"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
     </FrameLayout>
 

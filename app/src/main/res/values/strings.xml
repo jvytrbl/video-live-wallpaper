@@ -131,4 +131,12 @@
     <string name="combining">Combining…</string>
     <string name="combine_need_two">Pick at least two videos to combine</string>
     <string name="combine_failed">Couldn\'t combine the videos (%1$s)</string>
+    <!-- Enhance -->
+    <string name="tab_enhance">Enhance</string>
+    <string name="auto_enhance">Auto-enhance</string>
+    <string name="fix_banding">Fix banding</string>
+    <string name="sharpen">Sharpen</string>
+    <string name="denoise">Denoise</string>
+    <string name="analyzing">Analyzing video…</string>
+    <string name="look_enhanced">Enhanced</string>
 </resources>
