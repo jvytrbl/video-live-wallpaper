@@ -6,6 +6,8 @@ import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.SurfaceHolder
@@ -79,6 +81,69 @@ class VideoWallpaperService : WallpaperService() {
         @Volatile
         private var prepareGeneration = 0
 
+        // --- Freeze recovery ---------------------------------------------
+        // Main-thread handler for MediaPlayer retries and the stall watchdog.
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        // Uptime of the last decoded video frame (written from whatever
+        // thread SurfaceTexture calls back on, read on main).
+        @Volatile
+        private var lastFrameAtMs = 0L
+
+        // True only when the current MediaPlayer decodes into the renderer's
+        // SurfaceTexture, i.e. when frame callbacks exist to watch at all.
+        private var playerUsesRenderer = false
+
+        // Set when playback broke while the wallpaper was hidden; the next
+        // time it becomes visible we rebuild the player instead of leaving
+        // a dead (frozen) one on screen.
+        private var needsReprepare = false
+
+        private val retryPrepareRunnable = Runnable {
+            if (!visible) {
+                needsReprepare = true
+                return@Runnable
+            }
+            currentHolder?.let { preparePlayer(it) }
+        }
+
+        // Safety net for every freeze the player doesn't report as an error
+        // (e.g. Android silently reclaiming the hardware decoder for TikTok,
+        // Reels, the camera...). While visible and supposedly playing, if no
+        // new frame has arrived for STALL_TIMEOUT_MS, rebuild the player.
+        private val watchdogRunnable = object : Runnable {
+            override fun run() {
+                mainHandler.removeCallbacks(this)
+                if (!visible || currentHolder == null) return
+                val player = mediaPlayer
+                if (player != null && playerUsesRenderer && weBelieveStarted) {
+                    val stalledFor = SystemClock.uptimeMillis() - lastFrameAtMs
+                    if (stalledFor > STALL_TIMEOUT_MS) {
+                        Log.w(TAG, "No video frame for ${stalledFor}ms — rebuilding player")
+                        currentHolder?.let { preparePlayer(it) }
+                        return // onPrepared restarts the watchdog
+                    }
+                    // A real frame arrived since the watchdog started:
+                    // playback is healthy again.
+                    if (lastFrameAtMs > watchdogStartedAtMs) consecutiveErrorRetries = 0
+                }
+                mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
+            }
+        }
+
+        private var watchdogStartedAtMs = 0L
+
+        private fun startWatchdog() {
+            watchdogStartedAtMs = SystemClock.uptimeMillis()
+            lastFrameAtMs = watchdogStartedAtMs
+            mainHandler.removeCallbacks(watchdogRunnable)
+            mainHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
+        }
+
+        private fun stopWatchdog() {
+            mainHandler.removeCallbacks(watchdogRunnable)
+        }
+
         // Draws exactly one frame using the current holder/player state.
         // Posted either by VideoFrameRenderer's onFrameAvailableListener
         // (normal case — a new decoded frame is ready) or directly by
@@ -138,6 +203,7 @@ class VideoWallpaperService : WallpaperService() {
                     // docs), so hop back onto our own render thread via
                     // renderHandler before touching the renderer/GL state.
                     r.onFrameAvailableListener = {
+                        lastFrameAtMs = SystemClock.uptimeMillis()
                         renderHandler?.post(drawFrameRunnable)
                     }
                 } else {
@@ -149,8 +215,12 @@ class VideoWallpaperService : WallpaperService() {
                 // block runs on the render thread while preparePlayer()
                 // touches MediaPlayer, which needs to stay on the main
                 // thread. Post back to main rather than calling directly.
-                android.os.Handler(mainLooper).post {
-                    preparePlayer(holder)
+                mainHandler.post {
+                    // The surface may have been destroyed (e.g. a quick
+                    // lock/unlock) while the renderer was initializing.
+                    // Preparing against a dead surface used to throw, and
+                    // the catch block then wiped the saved video.
+                    if (currentHolder === holder) preparePlayer(holder)
                 }
             }
         }
@@ -165,6 +235,15 @@ class VideoWallpaperService : WallpaperService() {
             renderHandler?.post {
                 if (isVisible) gifPlayer?.start() else gifPlayer?.pause()
             }
+            if (!isVisible) stopWatchdog()
+            if (isVisible && needsReprepare) {
+                // Playback died while hidden: rebuild instead of resuming a
+                // dead player (which is what showed up as a frozen frame
+                // right after unlocking or leaving TikTok/Reels).
+                needsReprepare = false
+                currentHolder?.let { preparePlayer(it) }
+                return
+            }
             val player = mediaPlayer ?: return
             // Route through applySpeed rather than calling start()/pause()
             // directly here. Having two independent call sites (this one and
@@ -177,6 +256,7 @@ class VideoWallpaperService : WallpaperService() {
             // applySpeed keeps state transitions to one guarded path.
             val speed = prefs?.getFloat(PREF_PLAYBACK_SPEED, DEFAULT_SPEED) ?: DEFAULT_SPEED
             applySpeed(player, speed)
+            if (isVisible) startWatchdog()
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -192,6 +272,8 @@ class VideoWallpaperService : WallpaperService() {
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             super.onSurfaceDestroyed(holder)
             currentHolder = null
+            mainHandler.removeCallbacks(retryPrepareRunnable)
+            stopWatchdog()
             releasePlayer()
             releaseRenderer()
         }
@@ -199,6 +281,7 @@ class VideoWallpaperService : WallpaperService() {
         override fun onDestroy() {
             super.onDestroy()
             prefs?.unregisterOnSharedPreferenceChangeListener(this)
+            mainHandler.removeCallbacksAndMessages(null)
             releasePlayer()
             releaseRenderer()
         }
@@ -260,6 +343,9 @@ class VideoWallpaperService : WallpaperService() {
         }
 
         private fun preparePlayer(holder: SurfaceHolder) {
+            mainHandler.removeCallbacks(retryPrepareRunnable)
+            stopWatchdog()
+            needsReprepare = false
             releasePlayer()
 
             val uriString = prefs?.getString(PREF_VIDEO_URI, null)
@@ -295,8 +381,10 @@ class VideoWallpaperService : WallpaperService() {
                 return
             }
 
+            var created: MediaPlayer? = null
             try {
                 val player = MediaPlayer()
+                created = player
                 player.setDataSource(applicationContext, uri)
                 // Target the renderer's input Surface (backed by a
                 // SurfaceTexture), not holder.surface directly. MediaPlayer
@@ -306,6 +394,7 @@ class VideoWallpaperService : WallpaperService() {
                 // WallpaperService Engine's surface (issue #1) — kept below
                 // only as an intentional no-op fallback, see comment there.
                 val inputSurface = renderer?.getVideoInputSurface()
+                playerUsesRenderer = inputSurface != null
                 if (inputSurface != null) {
                     player.setSurface(inputSurface)
                 } else {
@@ -319,9 +408,13 @@ class VideoWallpaperService : WallpaperService() {
                 player.isLooping = true
                 player.setVolume(0f, 0f) // wallpapers should be silent
                 player.setOnPreparedListener {
-                    consecutiveErrorRetries = 0
+                    // Note: consecutiveErrorRetries is reset by the watchdog
+                    // once frames actually flow, not here — a file that
+                    // prepares fine but errors on every frame must still
+                    // count toward the retry limit.
                     applySpeed(it, speed)
                     startDrawLoopIfVisible()
+                    if (visible) startWatchdog()
                 }
                 player.setOnErrorListener { _, what, extra ->
                     Log.e(TAG, "MediaPlayer error: what=$what extra=$extra")
@@ -334,33 +427,39 @@ class VideoWallpaperService : WallpaperService() {
                     // for the source-error case, or by the next onSurfaceCreated/
                     // pref change) creates a new, working one.
                     releasePlayer()
-                    // Not every MediaPlayer error means the file itself is bad —
-                    // state-machine hiccups (e.g. what=-38, MEDIA_ERROR_UNSUPPORTED
-                    // from an out-of-order start/pause call) are transient and a
-                    // fresh preparePlayer() call will recover fine. Only clear the
-                    // stored selection for errors that mean the source itself is
-                    // unusable, so we don't wipe a perfectly good video over a
-                    // one-off playback glitch.
-                    if (what == MediaPlayer.MEDIA_ERROR_UNKNOWN || what == -38) {
-                        consecutiveErrorRetries++
-                        if (consecutiveErrorRetries <= MAX_CONSECUTIVE_ERROR_RETRIES) {
-                            Log.w(TAG, "Transient MediaPlayer error — retrying prepare " +
-                                    "($consecutiveErrorRetries/$MAX_CONSECUTIVE_ERROR_RETRIES), selection kept")
-                            currentHolder?.let { preparePlayer(it) }
-                        } else {
-                            Log.e(TAG, "Gave up after $MAX_CONSECUTIVE_ERROR_RETRIES consecutive " +
-                                    "errors — leaving selection intact but not retrying further")
-                        }
+                    // Never wipe the saved video over a runtime error. On a
+                    // Pixel the most common one is the hardware decoder being
+                    // taken away by another app (TikTok, Reels, camera), which
+                    // shows up as MEDIA_ERROR_SERVER_DIED (100) — the old code
+                    // treated that as "bad file" and deleted the selection.
+                    // Instead, rebuild the player with a growing delay, and
+                    // only give up if it keeps failing without ever playing.
+                    consecutiveErrorRetries++
+                    if (consecutiveErrorRetries <= MAX_CONSECUTIVE_ERROR_RETRIES) {
+                        val delay = (RETRY_BASE_DELAY_MS shl (consecutiveErrorRetries - 1))
+                            .coerceAtMost(RETRY_MAX_DELAY_MS)
+                        Log.w(TAG, "MediaPlayer error — retrying in ${delay}ms " +
+                                "($consecutiveErrorRetries/$MAX_CONSECUTIVE_ERROR_RETRIES)")
+                        mainHandler.postDelayed(retryPrepareRunnable, delay)
                     } else {
-                        prefs?.edit()?.remove(PREF_VIDEO_URI)?.apply()
+                        // Try again from scratch next time it becomes visible.
+                        Log.e(TAG, "Giving up for now after $MAX_CONSECUTIVE_ERROR_RETRIES errors")
+                        consecutiveErrorRetries = 0
+                        needsReprepare = true
                     }
                     true
                 }
                 player.prepareAsync()
                 mediaPlayer = player
             } catch (e: Exception) {
+                // Usually transient (surface torn down mid-setup, decoder
+                // busy). The URI permission was already verified above, so
+                // keep the selection and try again later.
                 Log.e(TAG, "Failed to prepare video wallpaper", e)
-                prefs?.edit()?.remove(PREF_VIDEO_URI)?.apply()
+                if (created != null && created !== mediaPlayer) created.release()
+                releasePlayer()
+                needsReprepare = true
+                if (visible) mainHandler.postDelayed(retryPrepareRunnable, RETRY_MAX_DELAY_MS)
             }
         }
 
@@ -530,6 +629,7 @@ class VideoWallpaperService : WallpaperService() {
                 it.release()
             }
             mediaPlayer = null
+            playerUsesRenderer = false
             weBelieveStarted = false
             appliedSpeed = 1.0f
         }
@@ -537,7 +637,11 @@ class VideoWallpaperService : WallpaperService() {
 
     companion object {
         private const val TAG = "VideoWallpaperService"
-        private const val MAX_CONSECUTIVE_ERROR_RETRIES = 3
+        private const val MAX_CONSECUTIVE_ERROR_RETRIES = 5
+        private const val RETRY_BASE_DELAY_MS = 500L
+        private const val RETRY_MAX_DELAY_MS = 8_000L
+        private const val WATCHDOG_INTERVAL_MS = 1_500L
+        private const val STALL_TIMEOUT_MS = 4_000L
         const val PREF_VIDEO_URI = "selected_video_uri"
         const val PREF_PLAYBACK_SPEED = "playback_speed"
         const val PREF_SCALING_MODE = "scaling_mode"

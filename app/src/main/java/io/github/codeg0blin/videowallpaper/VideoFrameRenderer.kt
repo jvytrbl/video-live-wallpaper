@@ -269,9 +269,21 @@ class VideoFrameRenderer {
         if (shaderProgram == 0) return
 
         if (frameAvailable) {
-            texture.updateTexImage()
-            texture.getTransformMatrix(texMatrix)
+            // Clear the flag BEFORE latching. If it were cleared after
+            // updateTexImage(), a frame arriving in between would have its
+            // signal wiped out: that buffer is never consumed, the decoder
+            // runs out of output buffers and stops producing frames, and
+            // the wallpaper freezes on the last image permanently.
             frameAvailable = false
+            try {
+                texture.updateTexImage()
+                texture.getTransformMatrix(texMatrix)
+            } catch (e: RuntimeException) {
+                // Thrown if the producer side was torn down mid-frame
+                // (e.g. decoder reclaimed). Skip this frame; the service's
+                // watchdog re-prepares playback if frames stop arriving.
+                Log.w(TAG, "updateTexImage failed", e)
+            }
         }
 
         if (videoWidth != lastVideoWidth || videoHeight != lastVideoHeight ||
