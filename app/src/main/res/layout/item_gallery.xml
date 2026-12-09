@@ -47,6 +47,21 @@
         app:layout_constraintBottom_toBottomOf="@id/thumb"
         app:layout_constraintStart_toStartOf="@id/thumb" />
 
+    <TextView
+        android:id="@+id/nameText"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:ellipsize="end"
+        android:gravity="center_horizontal"
+        android:importantForAccessibility="no"
+        android:maxLines="1"
+        android:textColor="#E6FFFFFF"
+        android:textSize="11sp"
+        app:layout_constraintEnd_toEndOf="@id/thumb"
+        app:layout_constraintStart_toStartOf="@id/thumb"
+        app:layout_constraintTop_toBottomOf="@id/thumb" />
+
     <ImageButton
         android:id="@+id/moreButton"
         android:layout_width="30dp"

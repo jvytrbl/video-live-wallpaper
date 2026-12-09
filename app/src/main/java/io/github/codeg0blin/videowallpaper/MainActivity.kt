@@ -129,6 +129,7 @@ class MainActivity : AppCompatActivity() {
         binding.applyButton.setOnClickListener { applyWallpaper() }
         binding.autoRow.setOnClickListener { showAutoSheet() }
         binding.titleText.setOnLongClickListener { shareDiagnosticLog(); true }
+        binding.countText.setOnClickListener { showSortSheet() }
         Combiner.cleanUp(this)
     }
 
@@ -198,15 +199,15 @@ class MainActivity : AppCompatActivity() {
             binding.applyButton.setTextColor(0xFFFFFFFF.toInt())
         }
 
-        if (current != null && (current.edited || current.lookName != null)) {
+        if (current != null) {
             binding.editedPill.visibility = View.VISIBLE
-            binding.editedPill.text = getString(R.string.item_title_edited, current.lookName ?: getString(R.string.badge_edited))
+            binding.editedPill.text = current.displayName()
         } else {
             binding.editedPill.visibility = View.GONE
         }
 
         binding.speedButton.text = getString(R.string.action_speed_format, speedLabel(currentSpeed))
-        binding.countText.text = getString(R.string.count_format, items.size)
+        binding.countText.text = getString(R.string.count_sort_format, items.size, sortLabel(Library.sortMode(this)))
         binding.autoValue.text = rotateLabel(prefs.getInt(VideoWallpaperService.PREF_ROTATE_HOURS, 0)) + "  ›"
         adapter.notifyDataSetChanged()
     }
@@ -557,13 +558,16 @@ class MainActivity : AppCompatActivity() {
     private fun showItemSheet(item: LibraryItem) = sheet(R.layout.sheet_item) { v, d ->
         val active = Library.isActive(this, item)
         loadThumb(item) { v.findViewById<ImageView>(R.id.itemThumb).setImageBitmap(it) }
-        v.findViewById<TextView>(R.id.itemTitle).text = when {
-            item.edited || item.lookName != null ->
-                getString(R.string.item_title_edited, item.lookName ?: getString(R.string.badge_edited))
+        v.findViewById<TextView>(R.id.itemTitle).text = item.displayName()
+        val kind = when {
+            item.edited -> getString(R.string.item_kind_edited, item.lookName ?: getString(R.string.badge_edited))
+            item.lookName != null -> item.lookName
             item.isGif -> getString(R.string.item_title_gif)
             else -> getString(R.string.item_title_plain)
         }
-        v.findViewById<TextView>(R.id.itemSub).setText(if (active) R.string.item_current else R.string.item_not_current)
+        val status = getString(if (active) R.string.item_current else R.string.item_not_current)
+        v.findViewById<TextView>(R.id.itemSub).text = "$kind\n$status"
+        v.findViewById<View>(R.id.itemRename).setOnClickListener { d.dismiss(); showRenameDialog(item) }
         v.findViewById<View>(R.id.itemUse).apply {
             visibility = if (active) View.GONE else View.VISIBLE
             setOnClickListener { d.dismiss(); useItem(item) }
@@ -573,6 +577,61 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { d.dismiss(); editItem(item) }
         }
         v.findViewById<View>(R.id.itemDelete).setOnClickListener { d.dismiss(); confirmDelete(item) }
+    }
+
+    private fun showRenameDialog(item: LibraryItem) {
+        val input = com.google.android.material.textfield.TextInputEditText(this)
+        input.setText(item.name ?: "")
+        input.hint = item.defaultName()
+        input.setSingleLine()
+        input.filters = arrayOf(android.text.InputFilter.LengthFilter(40))
+        input.setSelection(input.text?.length ?: 0)
+        val box = FrameLayout(this).apply {
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(input)
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.rename_title)
+            .setMessage(R.string.rename_message)
+            .setView(box)
+            .setPositiveButton(R.string.save) { _, _ ->
+                Library.rename(this, item, input.text?.toString() ?: "")
+                refresh()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+        input.requestFocus()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+    }
+
+    private fun sortLabel(mode: String): String = getString(when (mode) {
+        Library.SORT_OLDEST -> R.string.sort_oldest
+        Library.SORT_EDITED -> R.string.sort_edited
+        else -> R.string.sort_newest
+    })
+
+    private fun showSortSheet() = sheet(R.layout.sheet_options) { v, d ->
+        v.findViewById<TextView>(R.id.sheetTitle).setText(R.string.sort_title)
+        val list = v.findViewById<ViewGroup>(R.id.optionList)
+        val current = Library.sortMode(this)
+        for (mode in listOf(Library.SORT_NEWEST, Library.SORT_OLDEST, Library.SORT_EDITED)) {
+            val row = layoutInflater.inflate(R.layout.sheet_row, list, false) as TextView
+            row.text = sortLabel(mode)
+            if (mode == current) row.setBackgroundResource(R.drawable.bg_accent_glass)
+            row.setOnClickListener {
+                prefs.edit().putString(Library.PREF_SORT, mode).apply()
+                d.dismiss()
+                refresh()
+            }
+            list.addView(row)
+        }
+        val note = layoutInflater.inflate(R.layout.sheet_row, list, false) as TextView
+        note.setText(R.string.sort_note)
+        note.background = null
+        note.isClickable = false
+        note.textSize = 12f
+        note.setTextColor(0xB8FFFFFF.toInt())
+        list.addView(note)
     }
 
     private fun showAddSheet() = sheet(R.layout.sheet_options) { v, d ->
@@ -693,6 +752,8 @@ class MainActivity : AppCompatActivity() {
             val active = Library.isActive(this@MainActivity, item)
             b.activeBorder.visibility = if (active) View.VISIBLE else View.GONE
             b.editedBadge.visibility = if (item.edited) View.VISIBLE else View.GONE
+            b.nameText.text = item.displayName()
+            b.root.contentDescription = item.displayName()
             when {
                 active -> { b.badge.visibility = View.VISIBLE; b.badge.setText(R.string.badge_current) }
                 item.isGif -> { b.badge.visibility = View.VISIBLE; b.badge.setText(R.string.badge_gif) }

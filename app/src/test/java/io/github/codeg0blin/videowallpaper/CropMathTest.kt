@@ -2,6 +2,7 @@ package io.github.codeg0blin.videowallpaper
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CropMathTest {
@@ -91,5 +92,29 @@ class ColorGradeTest {
         assertEquals(-1f, sum.saturation, 1e-4f)
         val vig = ColorGrade(vignette = 0.2f) + ColorGrade(vignette = -0.5f)
         assertEquals(0f, vig.vignette, 1e-4f)
+    }
+}
+
+class LibrarySortTest {
+    private fun item(id: String, at: Long, edited: Boolean = false, look: String? = null, name: String? = null, gif: Boolean = false) =
+        LibraryItem(id, at, 0L, gif, edited, look, name)
+
+    private val items = listOf(item("a", 100), item("b", 300, edited = true), item("c", 200), item("d", 400))
+
+    @Test
+    fun newestFirst() = assertEquals(listOf("d", "b", "c", "a"), Library.sort(items, Library.SORT_NEWEST).map { it.id })
+
+    @Test
+    fun oldestFirst() = assertEquals(listOf("a", "c", "b", "d"), Library.sort(items, Library.SORT_OLDEST).map { it.id })
+
+    @Test
+    fun editedFirstThenNewest() = assertEquals(listOf("b", "d", "c", "a"), Library.sort(items, Library.SORT_EDITED).map { it.id })
+
+    @Test
+    fun displayNamePrefersUserName() {
+        assertEquals("Beach", item("x", 0, name = "Beach").displayName())
+        assertTrue(item("x", 0, look = "Noir 60%").displayName().endsWith("· Noir 60%"))
+        assertTrue(item("x", 0, gif = true).displayName().endsWith("· GIF"))
+        assertTrue(item("x", 0, name = "   ").displayName().endsWith("· Video"))
     }
 }

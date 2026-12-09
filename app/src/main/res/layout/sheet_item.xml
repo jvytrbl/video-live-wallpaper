@@ -60,6 +60,7 @@
 
     <TextView android:id="@+id/itemUse" style="@style/SheetRow" android:text="@string/use_as_wallpaper" />
     <TextView android:id="@+id/itemEdit" style="@style/SheetRow" android:text="@string/edit_keep_original" />
+    <TextView android:id="@+id/itemRename" style="@style/SheetRow" android:text="@string/rename" />
     <TextView
         android:id="@+id/itemDelete"
         style="@style/SheetRow"

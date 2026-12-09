@@ -31,7 +31,7 @@ object Backup {
 
     private val PREF_KEYS_FLOAT = listOf(VideoWallpaperService.PREF_PLAYBACK_SPEED)
     private val PREF_KEYS_INT = listOf(VideoWallpaperService.PREF_SCALING_MODE, VideoWallpaperService.PREF_ROTATE_HOURS)
-    private val PREF_KEYS_STRING = listOf(VideoWallpaperService.PREF_PLAY_MODE, VideoWallpaperService.PREF_DOUBLE_TAP)
+    private val PREF_KEYS_STRING = listOf(VideoWallpaperService.PREF_PLAY_MODE, VideoWallpaperService.PREF_DOUBLE_TAP, Library.PREF_SORT)
     private val PREF_KEYS_BOOL = listOf(VideoWallpaperService.PREF_SMOOTH_LOOP)
 
     data class Result(val added: Int, val skipped: Int)
@@ -54,6 +54,7 @@ object Backup {
                         put("isGif", it.isGif)
                         put("edited", it.edited)
                         it.lookName?.let { n -> put("lookName", n) }
+                        it.name?.let { n -> put("name", n) }
                     })
                 }
             })
@@ -144,6 +145,7 @@ object Backup {
                     isGif = isGif,
                     edited = o.optBoolean("edited"),
                     lookName = if (o.has("lookName")) o.optString("lookName").take(60) else null,
+                    name = if (o.has("name")) o.optString("name").take(40) else null,
                 )
                 moveInto(media, item.mediaFile(context))
                 File(staging, "$id.jpg").takeIf { it.exists() }?.let { moveInto(it, item.thumbFile(context)) }

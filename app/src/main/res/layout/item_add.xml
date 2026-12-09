@@ -36,4 +36,16 @@
             android:textColor="@color/text_primary"
             android:textSize="11sp" />
     </LinearLayout>
+
+    <!-- Same height as a tile's name caption, so grid rows line up. -->
+    <TextView
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:importantForAccessibility="no"
+        android:text=" "
+        android:textSize="11sp"
+        app:layout_constraintEnd_toEndOf="@id/addTile"
+        app:layout_constraintStart_toStartOf="@id/addTile"
+        app:layout_constraintTop_toBottomOf="@id/addTile" />
 </androidx.constraintlayout.widget.ConstraintLayout>

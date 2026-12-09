@@ -139,4 +139,16 @@
     <string name="denoise">Denoise</string>
     <string name="analyzing">Analyzing video…</string>
     <string name="look_enhanced">Enhanced</string>
+    <!-- Rename & sort -->
+    <string name="rename">Rename</string>
+    <string name="rename_title">Rename wallpaper</string>
+    <string name="rename_message">Leave it empty to use the automatic name.</string>
+    <string name="save">Save</string>
+    <string name="item_kind_edited">Edited copy · %1$s</string>
+    <string name="count_sort_format">%1$d · %2$s ▾</string>
+    <string name="sort_title">Sort wallpapers</string>
+    <string name="sort_newest">Newest first</string>
+    <string name="sort_oldest">Oldest first</string>
+    <string name="sort_edited">Edited first</string>
+    <string name="sort_note">Auto-change, the Quick Settings tile and double-tap follow this order.</string>
 </resources>

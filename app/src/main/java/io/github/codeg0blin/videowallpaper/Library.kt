@@ -24,7 +24,17 @@ data class LibraryItem(
     val edited: Boolean = false,
     /** Name of the color look baked in, e.g. "Noir 60%"; null if none. */
     val lookName: String? = null,
+    /** Name the user gave it; null = use [defaultName]. */
+    val name: String? = null,
 ) {
+    /** What the gallery shows: the user's name, else e.g. "Dec 9 · Noir 60%". */
+    fun displayName(): String = name?.takeIf { it.isNotBlank() } ?: defaultName()
+
+    fun defaultName(): String {
+        val date = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault()).format(java.util.Date(createdAt))
+        return "$date · " + (lookName ?: if (isGif) "GIF" else "Video")
+    }
+
     fun mediaFile(context: Context): File =
         File(Library.dir(context), if (isGif) "$id.gif" else "$id.mp4")
 
@@ -53,9 +63,34 @@ object Library {
     fun newId(): String = UUID.randomUUID().toString().replace("-", "").take(16)
 
     /** All items, newest first. Items whose media file has gone missing are skipped. */
+    /**
+     * All items in the order the user chose (see [PREF_SORT]). Auto-change,
+     * the Quick Settings tile and double-tap step through this same order,
+     * so "next" always means the next tile on screen.
+     */
     fun list(context: Context): List<LibraryItem> = synchronized(lock) {
-        readIndex(context).filter { it.mediaFile(context).exists() }
-            .sortedByDescending { it.createdAt }
+        sort(readIndex(context).filter { it.mediaFile(context).exists() }, sortMode(context))
+    }
+
+    const val PREF_SORT = "gallery_sort"
+    const val SORT_NEWEST = "newest"
+    const val SORT_OLDEST = "oldest"
+    const val SORT_EDITED = "edited"
+
+    fun sortMode(context: Context): String =
+        prefs(context).getString(PREF_SORT, SORT_NEWEST) ?: SORT_NEWEST
+
+    /** Pure sorting, unit-tested. Edited first: edited copies (newest first), then originals. */
+    fun sort(items: List<LibraryItem>, mode: String): List<LibraryItem> = when (mode) {
+        SORT_OLDEST -> items.sortedBy { it.createdAt }
+        SORT_EDITED -> items.sortedWith(compareByDescending<LibraryItem> { it.edited }.thenByDescending { it.createdAt })
+        else -> items.sortedByDescending { it.createdAt }
+    }
+
+    /** Renames [item]; a blank name goes back to the default name. */
+    fun rename(context: Context, item: LibraryItem, newName: String) = synchronized(lock) {
+        val clean = newName.trim().take(40).ifBlank { null }
+        writeIndex(context, readIndex(context).map { if (it.id == item.id) it.copy(name = clean) else it })
     }
 
     fun add(context: Context, item: LibraryItem) = synchronized(lock) {
@@ -162,6 +197,7 @@ object Library {
                     isGif = o.optBoolean("isGif"),
                     edited = o.optBoolean("edited"),
                     lookName = if (o.has("lookName")) o.optString("lookName") else null,
+                    name = if (o.has("name")) o.optString("name") else null,
                 )
             }
         } catch (e: Exception) {
@@ -180,6 +216,7 @@ object Library {
                 put("isGif", it.isGif)
                 put("edited", it.edited)
                 it.lookName?.let { n -> put("lookName", n) }
+                it.name?.let { n -> put("name", n) }
             })
         }
         // Write to a temp file then rename, so a crash mid-write can't
