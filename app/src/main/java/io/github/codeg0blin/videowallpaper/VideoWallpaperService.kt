@@ -99,6 +99,20 @@ class VideoWallpaperService : WallpaperService() {
         // a dead (frozen) one on screen.
         private var needsReprepare = false
 
+        // Last known decoded video size; kept across player rebuilds of the
+        // same video so a redraw never has to guess (see drawFrameRunnable).
+        @Volatile
+        private var knownVideoWidth = 0
+        @Volatile
+        private var knownVideoHeight = 0
+
+        // True between onPrepared and releasePlayer(): start() is legal.
+        private var playerPrepared = false
+
+        // Watchdog rebuilds in a row that didn't bring frames back. After
+        // a couple, the GL pipeline itself (not just the player) is rebuilt.
+        private var rebuildsWithoutFrames = 0
+
         private val retryPrepareRunnable = Runnable {
             if (!visible) {
                 needsReprepare = true
@@ -116,19 +130,58 @@ class VideoWallpaperService : WallpaperService() {
                 mainHandler.removeCallbacks(this)
                 if (!visible || currentHolder == null) return
                 val player = mediaPlayer
-                if (player != null && playerUsesRenderer && weBelieveStarted) {
-                    val stalledFor = SystemClock.uptimeMillis() - lastFrameAtMs
+                if (player != null && playerPrepared && playerUsesRenderer) {
+                    val now = SystemClock.uptimeMillis()
+                    if (!weBelieveStarted) {
+                        // Visible but not playing — the exact state of a
+                        // frozen, squashed frame. Kick the player again.
+                        DiagLog.log("watchdog: visible but player not started — starting")
+                        val speed = prefs?.getFloat(PREF_PLAYBACK_SPEED, DEFAULT_SPEED) ?: DEFAULT_SPEED
+                        applySpeed(player, speed)
+                    }
+                    val stalledFor = now - lastFrameAtMs
                     if (stalledFor > STALL_TIMEOUT_MS) {
-                        Log.w(TAG, "No video frame for ${stalledFor}ms — rebuilding player")
-                        currentHolder?.let { preparePlayer(it) }
+                        rebuildsWithoutFrames++
+                        if (rebuildsWithoutFrames >= 3) {
+                            DiagLog.log("watchdog: no frame for ${stalledFor}ms after " +
+                                    "${rebuildsWithoutFrames - 1} player rebuilds — rebuilding renderer too")
+                            rebuildsWithoutFrames = 0
+                            restartPipeline()
+                        } else {
+                            DiagLog.log("watchdog: no frame for ${stalledFor}ms — rebuilding player")
+                            currentHolder?.let { preparePlayer(it) }
+                        }
                         return // onPrepared restarts the watchdog
                     }
-                    // A real frame arrived since the watchdog started:
-                    // playback is healthy again.
-                    if (lastFrameAtMs > watchdogStartedAtMs) consecutiveErrorRetries = 0
+                    if (lastFrameAtMs > watchdogStartedAtMs) {
+                        // Real frames since the watchdog started: healthy.
+                        consecutiveErrorRetries = 0
+                        rebuildsWithoutFrames = 0
+                        // Frames arrive but never reach the screen?
+                        val r = renderer
+                        if (r != null) {
+                            val lastSwap = maxOf(r.lastSuccessfulSwapAtMs, watchdogStartedAtMs)
+                            if (now - lastSwap > STALL_TIMEOUT_MS) {
+                                DiagLog.log("watchdog: frames arriving but screen not updating " +
+                                        "for ${now - lastSwap}ms — rebuilding renderer")
+                                restartPipeline()
+                                return
+                            }
+                        }
+                    }
                 }
                 mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
             }
+        }
+
+        /** Tears down player and GL renderer and builds both again. */
+        private fun restartPipeline() {
+            val holder = currentHolder ?: return
+            mainHandler.removeCallbacks(retryPrepareRunnable)
+            stopWatchdog()
+            releasePlayer()
+            releaseRenderer()
+            initPipeline(holder)
         }
 
         private var watchdogStartedAtMs = 0L
@@ -159,8 +212,14 @@ class VideoWallpaperService : WallpaperService() {
         // frame arrival means we draw only as often as the video itself
         // produces new frames.
         private val drawFrameRunnable = Runnable {
-            if (!visible) return@Runnable
             val r = renderer ?: return@Runnable
+            if (!visible) {
+                // Hidden: don't draw, but still take queued frames out of
+                // the SurfaceTexture so they can't pile up and stall the
+                // decoder (the main cause of freezing after lock/unlock).
+                if (gifPlayer == null) r.consumePendingFrames()
+                return@Runnable
+            }
             val holder = currentHolder ?: return@Runnable
             if (gifPlayer != null) {
                 // GIF active: redraw the last uploaded frame (resize, becoming
@@ -168,12 +227,15 @@ class VideoWallpaperService : WallpaperService() {
                 r.drawGifFrame(holder.surfaceFrame.width(), holder.surfaceFrame.height())
                 return@Runnable
             }
-            val player = mediaPlayer
+            // Use the remembered video size. Passing 0x0 whenever the player
+            // wasn't marked as playing made the renderer fall back to
+            // stretching the frame over the whole screen — the "squashed"
+            // look that appeared together with a freeze.
             r.drawFrame(
                 holder.surfaceFrame.width(),
                 holder.surfaceFrame.height(),
-                player?.let { if (weBelieveStarted || it.isPlaying) it.videoWidth else 0 } ?: 0,
-                player?.let { if (weBelieveStarted || it.isPlaying) it.videoHeight else 0 } ?: 0
+                knownVideoWidth,
+                knownVideoHeight
             )
         }
 
@@ -181,13 +243,20 @@ class VideoWallpaperService : WallpaperService() {
             super.onCreate(surfaceHolder)
             prefs = PreferenceManager.getDefaultSharedPreferences(this@VideoWallpaperService)
             prefs?.registerOnSharedPreferenceChangeListener(this)
+            DiagLog.init(this@VideoWallpaperService)
+            DiagLog.log("engine created (preview=$isPreview)")
         }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             currentHolder = holder
             consecutiveErrorRetries = 0
+            DiagLog.log("surface created (preview=$isPreview)")
+            initPipeline(holder)
+        }
 
+        /** Starts the render thread + GL renderer, then prepares playback. */
+        private fun initPipeline(holder: SurfaceHolder) {
             val thread = HandlerThread("VideoFrameRenderer").also { it.start() }
             renderThread = thread
             val handler = Handler(thread.looper)
@@ -227,6 +296,8 @@ class VideoWallpaperService : WallpaperService() {
 
         override fun onVisibilityChanged(isVisible: Boolean) {
             visible = isVisible
+            DiagLog.log("visible=$isVisible (preview=$isPreview, player=${mediaPlayer != null}, " +
+                    "prepared=$playerPrepared, started=$weBelieveStarted)")
             if (isVisible) {
                 startDrawLoopIfVisible()
             } else {
@@ -262,6 +333,7 @@ class VideoWallpaperService : WallpaperService() {
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
             currentHolder = holder
+            DiagLog.log("surface changed ${width}x$height (preview=$isPreview)")
             // Resize alone doesn't produce a new video frame, but the
             // viewport dimensions changed, so geometry needs recomputing
             // (handled inside drawFrame's cache-invalidation check) and
@@ -272,6 +344,7 @@ class VideoWallpaperService : WallpaperService() {
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             super.onSurfaceDestroyed(holder)
             currentHolder = null
+            DiagLog.log("surface destroyed (preview=$isPreview)")
             mainHandler.removeCallbacks(retryPrepareRunnable)
             stopWatchdog()
             releasePlayer()
@@ -280,6 +353,7 @@ class VideoWallpaperService : WallpaperService() {
 
         override fun onDestroy() {
             super.onDestroy()
+            DiagLog.log("engine destroyed (preview=$isPreview)")
             prefs?.unregisterOnSharedPreferenceChangeListener(this)
             mainHandler.removeCallbacksAndMessages(null)
             releasePlayer()
@@ -337,6 +411,8 @@ class VideoWallpaperService : WallpaperService() {
                     }
                 }
                 PREF_VIDEO_URI -> {
+                    knownVideoWidth = 0
+                    knownVideoHeight = 0
                     preparePlayer(holder)
                 }
             }
@@ -372,6 +448,7 @@ class VideoWallpaperService : WallpaperService() {
             }
             if (!stillGranted) {
                 Log.w(TAG, "Lost read permission for stored video URI — clearing selection")
+                DiagLog.log("lost permission to the video — selection cleared")
                 prefs?.edit()?.remove(PREF_VIDEO_URI)?.apply()
                 return
             }
@@ -407,7 +484,19 @@ class VideoWallpaperService : WallpaperService() {
                 }
                 player.isLooping = true
                 player.setVolume(0f, 0f) // wallpapers should be silent
+                player.setOnVideoSizeChangedListener { _, w, h ->
+                    if (w > 0 && h > 0) {
+                        knownVideoWidth = w
+                        knownVideoHeight = h
+                    }
+                }
                 player.setOnPreparedListener {
+                    playerPrepared = true
+                    if (it.videoWidth > 0 && it.videoHeight > 0) {
+                        knownVideoWidth = it.videoWidth
+                        knownVideoHeight = it.videoHeight
+                    }
+                    DiagLog.log("player prepared ${it.videoWidth}x${it.videoHeight} (visible=$visible)")
                     // Note: consecutiveErrorRetries is reset by the watchdog
                     // once frames actually flow, not here — a file that
                     // prepares fine but errors on every frame must still
@@ -418,6 +507,7 @@ class VideoWallpaperService : WallpaperService() {
                 }
                 player.setOnErrorListener { _, what, extra ->
                     Log.e(TAG, "MediaPlayer error: what=$what extra=$extra")
+                    DiagLog.log("player error what=$what extra=$extra (retry #${consecutiveErrorRetries + 1})")
                     // The player is unusable after any error — it's stuck in
                     // MEDIA_PLAYER_STATE_ERROR and further start()/pause() calls
                     // against it (e.g. from a later onVisibilityChanged) will just
@@ -456,6 +546,7 @@ class VideoWallpaperService : WallpaperService() {
                 // busy). The URI permission was already verified above, so
                 // keep the selection and try again later.
                 Log.e(TAG, "Failed to prepare video wallpaper", e)
+                DiagLog.log("prepare failed: ${e.javaClass.simpleName}: ${e.message}")
                 if (created != null && created !== mediaPlayer) created.release()
                 releasePlayer()
                 needsReprepare = true
@@ -532,6 +623,9 @@ class VideoWallpaperService : WallpaperService() {
          * enough for two back-to-back calls to both see it as false.
          */
         private fun applySpeed(player: MediaPlayer, speed: Float) {
+            // start()/pause() before onPrepared is illegal (error -38);
+            // onPrepared calls this again once the player is ready.
+            if (!playerPrepared) return
             try {
                 if (visible) {
                     if (!weBelieveStarted) {
@@ -559,6 +653,7 @@ class VideoWallpaperService : WallpaperService() {
                 }
             } catch (e: IllegalStateException) {
                 Log.w(TAG, "Could not apply playback speed on this device", e)
+                DiagLog.log("start/pause failed: ${e.message}")
             }
         }
 
@@ -630,6 +725,7 @@ class VideoWallpaperService : WallpaperService() {
             }
             mediaPlayer = null
             playerUsesRenderer = false
+            playerPrepared = false
             weBelieveStarted = false
             appliedSpeed = 1.0f
         }

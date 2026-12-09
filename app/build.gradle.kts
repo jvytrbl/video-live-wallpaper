@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.codeg0blin.videowallpaper"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.3.0-freezefix"
+        versionCode = 12
+        versionName = "1.3.0-freezefix2"
     }
 
     buildTypes {

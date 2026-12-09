@@ -100,8 +100,18 @@ class VideoFrameRenderer {
     // logs on this; drawing happens in a later chunk. Volatile because
     // onFrameAvailable fires on an arbitrary binder thread, not our render
     // thread.
+    // Number of decoded frames queued in the SurfaceTexture and not yet
+    // latched. A counter, not a boolean: updateTexImage() takes the NEXT
+    // queued buffer, so every arrival must be matched by one latch. With a
+    // boolean, frames that arrived while the wallpaper was hidden piled up
+    // in the queue across lock/unlock cycles until the decoder had no free
+    // buffers left and stopped — a frozen wallpaper.
+    private val pendingFrames = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** Uptime of the last eglSwapBuffers() that succeeded. */
     @Volatile
-    private var frameAvailable: Boolean = false
+    var lastSuccessfulSwapAtMs: Long = 0L
+        private set
 
     /**
      * Optional external hook called whenever a new frame arrives (same
@@ -230,7 +240,7 @@ class VideoFrameRenderer {
             // line here was pure diagnostic overhead (disk/logcat writes
             // dozens of times a second, forever) useful only while
             // confirming the pipeline worked during development.
-            frameAvailable = true
+            pendingFrames.incrementAndGet()
             onFrameAvailableListener?.invoke()
         }
         videoSurfaceTexture = surfaceTexture
@@ -264,27 +274,42 @@ class VideoFrameRenderer {
      * dividing by zero. Must be called on the thread that owns our EGL
      * context, with that context current.
      */
+    /**
+     * Latches every queued video frame into the texture, keeping only the
+     * newest one, so the decoder always has free buffers to decode into.
+     * Must run on the render thread. Call it even while the wallpaper is
+     * hidden (without drawing) so frames can never back up.
+     */
+    fun consumePendingFrames() {
+        val texture = videoSurfaceTexture ?: return
+        val n = pendingFrames.getAndSet(0)
+        if (n <= 0) return
+        try {
+            repeat(n) { texture.updateTexImage() }
+            texture.getTransformMatrix(texMatrix)
+        } catch (e: RuntimeException) {
+            // Producer torn down mid-frame (e.g. decoder reclaimed). The
+            // service's watchdog rebuilds playback if frames stop.
+            Log.w(TAG, "updateTexImage failed", e)
+            DiagLog.log("renderer: updateTexImage failed: ${e.message}")
+        }
+    }
+
+    private fun swap() {
+        if (EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
+            lastSuccessfulSwapAtMs = android.os.SystemClock.uptimeMillis()
+        } else {
+            val err = EGL14.eglGetError()
+            Log.w(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(err)}")
+            DiagLog.logThrottled("swap", "renderer: eglSwapBuffers failed 0x${Integer.toHexString(err)}")
+        }
+    }
+
     fun drawFrame(viewportWidth: Int, viewportHeight: Int, videoWidth: Int, videoHeight: Int) {
         val texture = videoSurfaceTexture ?: return
         if (shaderProgram == 0) return
 
-        if (frameAvailable) {
-            // Clear the flag BEFORE latching. If it were cleared after
-            // updateTexImage(), a frame arriving in between would have its
-            // signal wiped out: that buffer is never consumed, the decoder
-            // runs out of output buffers and stops producing frames, and
-            // the wallpaper freezes on the last image permanently.
-            frameAvailable = false
-            try {
-                texture.updateTexImage()
-                texture.getTransformMatrix(texMatrix)
-            } catch (e: RuntimeException) {
-                // Thrown if the producer side was torn down mid-frame
-                // (e.g. decoder reclaimed). Skip this frame; the service's
-                // watchdog re-prepares playback if frames stop arriving.
-                Log.w(TAG, "updateTexImage failed", e)
-            }
-        }
+        consumePendingFrames()
 
         if (videoWidth != lastVideoWidth || videoHeight != lastVideoHeight ||
             viewportWidth != lastViewportWidth || viewportHeight != lastViewportHeight ||
@@ -327,7 +352,7 @@ class VideoFrameRenderer {
         GLES20.glDisableVertexAttribArray(positionHandle)
         GLES20.glDisableVertexAttribArray(texCoordHandle)
 
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        swap()
     }
 
     /**
@@ -613,7 +638,7 @@ class VideoFrameRenderer {
         GLES20.glDisableVertexAttribArray(gifPositionHandle)
         GLES20.glDisableVertexAttribArray(gifTexCoordHandle)
 
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        swap()
     }
 
     /**
