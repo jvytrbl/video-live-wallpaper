@@ -19,16 +19,26 @@ class NextWallpaperTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val next = Library.nextAfterActive(this)
+        // Changes the lock screen: its own LivePaper instance if it has one,
+        // otherwise the shared wallpaper (which is what the lock screen shows).
+        val separate = lockSeparate()
+        val next = if (separate) Library.nextAfterLock(this) else Library.nextAfterActive(this)
         if (next == null) {
             Toast.makeText(this, R.string.tile_needs_two, Toast.LENGTH_SHORT).show()
             updateTile()
             return
         }
-        Library.setActive(this, next)
+        if (separate) Library.setLock(this, next, restartTimer = true) else Library.setActive(this, next)
         DiagLog.init(this)
-        DiagLog.log("tile: next wallpaper")
+        DiagLog.log("tile: next lock-screen wallpaper (separate=$separate)")
         updateTile()
+    }
+
+    private fun lockSeparate(): Boolean = Build.VERSION.SDK_INT >= 34 && try {
+        android.app.WallpaperManager.getInstance(this)
+            .getWallpaperInfo(android.app.WallpaperManager.FLAG_LOCK)?.packageName == packageName
+    } catch (e: Exception) {
+        false
     }
 
     private fun updateTile() {
@@ -37,7 +47,9 @@ class NextWallpaperTileService : TileService() {
         tile.state = if (count >= 2) Tile.STATE_ACTIVE else Tile.STATE_UNAVAILABLE
         tile.label = getString(R.string.tile_label)
         if (Build.VERSION.SDK_INT >= 29) {
-            val index = Library.list(this).indexOfFirst { Library.isActive(this, it) }
+            val index = Library.list(this).indexOfFirst {
+                if (lockSeparate()) Library.isOnLock(this, it) else Library.isActive(this, it)
+            }
             tile.subtitle = if (count >= 2 && index >= 0) getString(R.string.tile_position, index + 1, count)
             else getString(R.string.tile_needs_two_short)
         }

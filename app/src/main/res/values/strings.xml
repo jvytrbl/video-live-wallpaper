@@ -201,6 +201,6 @@
     <string name="loop_note">Tap one to preview it looping; the trim is set to the exact frames. Saving keeps the one selected.</string>
     <string name="loop_note_partial">Searched the first %1$d s of the clip. Tap one to preview it looping; saving keeps the one selected.</string>
     <string name="no_loops_found">Couldn\'t find a loop of at least 1.5 s in this clip.</string>
-    <string name="auto_note_home">Changes your home-screen video to the next one in your gallery order. Your lock screen keeps the video you set.</string>
-    <string name="auto_note_home_not_live">⚠ Your home screen isn\'t using LivePaper right now, so there\'s nothing for auto-change to change. Apply a wallpaper to the home screen (Apply → Home screen) first.</string>
+    <string name="auto_note_lock">Changes your lock-screen video to the next one in your gallery order, each time the screen turns on after the interval. Your home screen isn\'t touched.</string>
+    <string name="auto_note_lock_not_live">⚠ Your lock screen isn\'t using LivePaper right now, so there\'s nothing for auto-change to change. Apply a wallpaper to the lock screen (Apply → Lock screen) first.</string>
 </resources>

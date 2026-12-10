@@ -141,10 +141,19 @@ object Library {
     fun activeLock(context: Context): LibraryItem? = list(context).firstOrNull { isOnLock(context, it) }
 
     /** Puts [item] on the lock screen only. */
-    fun setLock(context: Context, item: LibraryItem) {
+    fun setLock(context: Context, item: LibraryItem, restartTimer: Boolean = false) {
         prefs(context).edit()
             .putString(VideoWallpaperService.PREF_VIDEO_URI_LOCK, item.uri(context).toString())
+            .apply { if (restartTimer) putLong(VideoWallpaperService.PREF_LAST_ROTATION_AT, System.currentTimeMillis()) }
             .commit()
+    }
+
+    /** The item after the one on the lock screen (wrapping around), for auto-change and the tile. */
+    fun nextAfterLock(context: Context): LibraryItem? {
+        val items = list(context)
+        if (items.size < 2) return null
+        val current = items.indexOfFirst { isOnLock(context, it) }
+        return items[(current + 1).mod(items.size)]
     }
 
     /** Makes [item] the home-screen wallpaper. The running wallpaper picks it up via its preference listener. */

@@ -265,14 +265,28 @@ open class VideoWallpaperService : WallpaperService() {
          */
         private fun screenName() = if (targetKey == PREF_VIDEO_URI_LOCK) "lock" else "home"
 
+        /**
+         * True if this instance draws the lock screen: Android 14+ says so in
+         * the wallpaper flags; before that one instance always serves both.
+         */
+        private fun showsLockScreen(): Boolean {
+            if (targetKey == PREF_VIDEO_URI_LOCK) return true
+            if (Build.VERSION.SDK_INT >= 34 && !isPreview) {
+                return wallpaperFlags and WallpaperManager.FLAG_LOCK != 0
+            }
+            return true
+        }
+
         private fun maybeRotate(): Boolean {
             if (isPreview) return false
             val p = prefs ?: return false
             val hours = p.getInt(PREF_ROTATE_HOURS, 0)
             if (hours <= 0) return false
-            // Auto-change rotates the home screen only; the lock video stays put.
-            if (targetKey != PREF_VIDEO_URI) {
-                DiagLog.logThrottled("rot-lock", "auto-change: skipped on lock screen (flags=${flagsForLog()})")
+            // Auto-change rotates the lock screen. It runs in the instance that
+            // draws the lock screen: its own lock instance, or a single
+            // instance shared by both screens.
+            if (!showsLockScreen()) {
+                DiagLog.logThrottled("rot-home", "auto-change: skipped on home screen (flags=${flagsForLog()})")
                 return false
             }
             val now = System.currentTimeMillis()
@@ -287,13 +301,17 @@ open class VideoWallpaperService : WallpaperService() {
                 DiagLog.logThrottled("rot-wait", "auto-change: not due yet (${(hours * 3_600_000L - (now - last)) / 60_000} min left)")
                 return false
             }
-            val next = Library.nextAfterActive(this@VideoWallpaperService)
+            val ctx = this@VideoWallpaperService
+            val next = if (targetKey == PREF_VIDEO_URI_LOCK) Library.nextAfterLock(ctx) else Library.nextAfterActive(ctx)
             if (next == null) {
                 DiagLog.log("auto-change: due, but the gallery needs 2+ wallpapers")
                 return false
             }
-            DiagLog.log("auto-change: switching wallpaper after ${hours}h")
-            Library.setActive(this@VideoWallpaperService, next)
+            DiagLog.log("auto-change: switching the lock screen after ${hours}h")
+            // Separate lock instance: change the lock video. Shared instance:
+            // change the shared (home) video, which is what the lock screen shows.
+            if (targetKey == PREF_VIDEO_URI_LOCK) Library.setLock(ctx, next, restartTimer = true)
+            else Library.setActive(ctx, next)
             return true
         }
 
