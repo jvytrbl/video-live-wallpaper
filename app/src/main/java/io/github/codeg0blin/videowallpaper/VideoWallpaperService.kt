@@ -74,6 +74,9 @@ open class VideoWallpaperService : WallpaperService() {
             p.edit().remove(key).apply()
         }
 
+        private fun flagsForLog(): String =
+            if (Build.VERSION.SDK_INT >= 34 && !isPreview) wallpaperFlags.toString() else "n/a"
+
         override fun onWallpaperFlagsChanged(which: Int) {
             super.onWallpaperFlagsChanged(which)
             val k = resolveTargetKey()
@@ -260,21 +263,35 @@ open class VideoWallpaperService : WallpaperService() {
          * engine (home, lock, preview) load the new video through
          * onSharedPreferenceChanged. Returns true if it switched.
          */
+        private fun screenName() = if (targetKey == PREF_VIDEO_URI_LOCK) "lock" else "home"
+
         private fun maybeRotate(): Boolean {
-            // Auto-change rotates the home screen only; the lock video stays put.
-            if (isPreview || targetKey != PREF_VIDEO_URI) return false
+            if (isPreview) return false
             val p = prefs ?: return false
             val hours = p.getInt(PREF_ROTATE_HOURS, 0)
             if (hours <= 0) return false
+            // Auto-change rotates the home screen only; the lock video stays put.
+            if (targetKey != PREF_VIDEO_URI) {
+                DiagLog.logThrottled("rot-lock", "auto-change: skipped on lock screen (flags=${flagsForLog()})")
+                return false
+            }
             val now = System.currentTimeMillis()
             val last = p.getLong(PREF_LAST_ROTATION_AT, 0L)
             if (last == 0L || last > now) {
                 // First run, or the clock went backwards: start counting now.
                 p.edit().putLong(PREF_LAST_ROTATION_AT, now).apply()
+                DiagLog.log("auto-change: timer started (every ${hours}h)")
                 return false
             }
-            if (now - last < hours * 3_600_000L) return false
-            val next = Library.nextAfterActive(this@VideoWallpaperService) ?: return false
+            if (now - last < hours * 3_600_000L) {
+                DiagLog.logThrottled("rot-wait", "auto-change: not due yet (${(hours * 3_600_000L - (now - last)) / 60_000} min left)")
+                return false
+            }
+            val next = Library.nextAfterActive(this@VideoWallpaperService)
+            if (next == null) {
+                DiagLog.log("auto-change: due, but the gallery needs 2+ wallpapers")
+                return false
+            }
             DiagLog.log("auto-change: switching wallpaper after ${hours}h")
             Library.setActive(this@VideoWallpaperService, next)
             return true
@@ -549,7 +566,7 @@ open class VideoWallpaperService : WallpaperService() {
 
         override fun onVisibilityChanged(isVisible: Boolean) {
             visible = isVisible
-            DiagLog.log("visible=$isVisible (preview=$isPreview, player=${mediaPlayer != null}, " +
+            DiagLog.log("visible=$isVisible (${screenName()}, flags=${flagsForLog()}, lockEntry=$isLockComponent, preview=$isPreview, player=${mediaPlayer != null}, " +
                     "prepared=$playerPrepared, started=$weBelieveStarted)")
             if (isVisible) {
                 startDrawLoopIfVisible()

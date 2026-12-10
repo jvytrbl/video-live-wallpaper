@@ -662,6 +662,14 @@ class MainActivity : AppCompatActivity() {
             }
             list.addView(row)
         }
+        // Say which screen changes, and warn if that screen isn't running LivePaper.
+        val note = layoutInflater.inflate(R.layout.sheet_row, list, false) as TextView
+        note.setText(if (homeLive()) R.string.auto_note_home else R.string.auto_note_home_not_live)
+        note.background = null
+        note.isClickable = false
+        note.textSize = 12f
+        note.setTextColor(if (homeLive()) 0xB8FFFFFF.toInt() else 0xFFFFB454.toInt())
+        list.addView(note)
     }
 
     private fun showSettingsSheet() = sheet(R.layout.sheet_settings) { v, d ->
